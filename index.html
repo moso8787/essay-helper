@@ -62,13 +62,18 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 @media (prefers-reduced-motion:reduce){.busybar i{animation:none}}
 @media (max-width:600px){h1{font-size:24px}.thumb{width:96px}}
 /* ---------- 列印：直書剪貼單 ---------- */
-@page{size:A4 portrait;margin:10mm}
 @media print{
   body{background:#fff}
   header,main{display:none!important}
   #printArea{display:block}
 }
-.sheet{display:flex;flex-direction:row-reverse;flex-wrap:wrap;align-content:flex-start;gap:0}
+.sheet{display:flex;flex-direction:row-reverse;flex-wrap:wrap;align-content:flex-start}
+.pstu{display:flex;flex-wrap:wrap;gap:6px 14px}
+.pstu label{display:flex;gap:6px;align-items:center;margin:0;color:var(--ink);font-size:15px;min-height:36px}
+.pstu input{width:20px;height:20px}
+.prevWrap{overflow:auto;background:#e9ecf1;border-radius:8px;padding:12px;margin-top:8px}
+#preview{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15);margin:0 auto;zoom:.5;position:relative}
+#preview .pg{position:absolute;inset:0;border:2px dashed #c33;pointer-events:none}
 .slip{writing-mode:vertical-rl;text-orientation:mixed;border:1px dashed #888;padding:5mm 4mm;font-family:"Noto Serif TC","Noto Sans TC",serif;line-height:1.7;break-inside:avoid;overflow:hidden}
 .slip .nm{display:block;font-family:"Noto Sans TC",sans-serif;font-weight:800;margin-left:3mm}
 .slip .st{color:#666;font-size:.8em}
@@ -137,9 +142,37 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
     <button class="ghost" id="printBtn">列印評語剪貼單</button>
   </div>
   <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
-  <div class="row"><label for="slipH" style="margin:0">剪貼單高度</label><select id="slipH" style="width:auto"><option value="9">9 公分</option><option value="11" selected>11 公分</option><option value="13">13 公分</option><option value="17">17 公分</option></select>
-  <label for="slipF" style="margin:0">字級</label><select id="slipF" style="width:auto"><option value="11">11 pt</option><option value="12" selected>12 pt</option><option value="14">14 pt</option></select>
-  <button class="ghost small" id="clearAll">清空全部學生</button></div>
+  <div class="row"><button class="ghost small" id="clearAll">清空全部學生</button></div>
+</section>
+
+<section id="printPanel" hidden>
+  <h2>列印評語剪貼單</h2>
+  <div class="grid">
+    <div>
+      <label for="paper">紙張</label>
+      <select id="paper"><option value="210x297">A4（21 × 29.7 公分）</option><option value="182x257">B5（18.2 × 25.7 公分）</option><option value="148x210">A5（14.8 × 21 公分）</option><option value="216x279">Letter</option></select>
+      <label for="orient">方向</label>
+      <select id="orient"><option value="portrait">直向</option><option value="landscape">橫向</option></select>
+    </div>
+    <div>
+      <label for="slipH">剪貼單高度（公分）</label>
+      <select id="slipH"><option value="6">6</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11" selected>11</option><option value="13">13</option><option value="15">15</option><option value="17">17</option><option value="20">20</option><option value="25">25</option></select>
+      <label for="slipW">剪貼單寬度</label>
+      <select id="slipW"><option value="0">依評語長度自動</option><option value="3">3 公分</option><option value="4">4 公分</option><option value="5">5 公分</option><option value="6">6 公分</option><option value="8">8 公分</option></select>
+    </div>
+    <div>
+      <label for="slipF">字級</label>
+      <select id="slipF"><option value="10">10 pt</option><option value="11">11 pt</option><option value="12" selected>12 pt</option><option value="14">14 pt</option><option value="16">16 pt</option></select>
+      <label for="slipGap">剪貼單間距</label>
+      <select id="slipGap"><option value="0">無（共用剪裁線）</option><option value="3">3 公釐</option><option value="6">6 公釐</option></select>
+    </div>
+  </div>
+  <label>要印的學生</label>
+  <div class="row" style="margin-bottom:6px"><button class="ghost small" id="pAll">全選</button><button class="ghost small" id="pNone">全不選</button></div>
+  <div id="pStu" class="pstu"></div>
+  <p class="hint" id="pInfo"></p>
+  <div class="prevWrap"><div id="preview"></div></div>
+  <div class="row" style="margin-top:12px"><button id="doPrint">列印</button><button class="ghost" id="closePrint">關閉</button></div>
 </section>
 
 <section id="tray" hidden>
@@ -153,6 +186,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <div id="list"></div>
 </main>
 
+<style id="pageStyle">@page{size:210mm 297mm;margin:10mm}</style>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="printArea"></div>
 
@@ -183,7 +217,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient'];
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
@@ -593,6 +627,7 @@ function drawPage(canvas, img, r, pi) {
 /* ---------- 畫面 ---------- */
 const stars = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function render() {
+  if (!$('printPanel').hidden) renderPrintPanel();
   const L = $('list');
   if (!students.length) { L.innerHTML = '<section><p class="hint">還沒有學生。按「拍照新增一位學生」，或「從相簿或檔案匯入照片」一次匯入整班的作文。</p></section>'; return; }
   L.innerHTML = students.map((s, si) => {
@@ -665,17 +700,40 @@ $('clearAll').addEventListener('click', () => {
 
 /* ---------- 直書剪貼單 ---------- */
 const tcy = s => esc(s).replace(/\d{1,2}/g, d => `<span class="tcy">${d}</span>`);
-function buildPrint() {
-  const done = students.filter(s => s.result);
-  const H = +$('slipH').value, F = +$('slipF').value;
-  $('printArea').innerHTML = `<div class="sheet">${done.map(s => `<div class="slip" style="height:${H}cm;font-size:${F}pt">
+let pSel = null; // 要印的學生 id；null 代表全部
+const pickable = () => students.filter(s => s.result);
+const chosen = () => pickable().filter(s => !pSel || pSel.has(s.id));
+function pageMM() { let [w, h] = $('paper').value.split('x').map(Number); if ($('orient').value === 'landscape') [w, h] = [h, w]; return [w, h]; }
+function sheetHTML(list) {
+  const H = +$('slipH').value, F = +$('slipF').value, W = +$('slipW').value, G = +$('slipGap').value;
+  return `<div class="sheet" style="gap:${G}mm">${list.map(s => `<div class="slip" style="height:${H}cm;font-size:${F}pt;${W ? `width:${W}cm;` : ''}">
     <span class="nm">${tcy(s.result.name || '')}　<span class="st">${stars(s.result.teacherLevel)}</span></span>${tcy(s.result.comment)}${$('slipAI').checked && s.result.aiComment ? `<span class="ai-s">（AI 老師：${esc((s.result.aiComment || '').replace(/（.*$/, ''))}）</span>` : ''}</div>`).join('')}</div>`;
-  return done.length;
 }
+function renderPrintPanel() {
+  const ps = pickable();
+  $('pStu').innerHTML = ps.length ? ps.map(s => `<label><input type="checkbox" data-pid="${s.id}" ${!pSel || pSel.has(s.id) ? 'checked' : ''}> ${esc(s.result.name || '未命名')} <span class="stars">${stars(s.result.teacherLevel)}</span></label>`).join('') : '<p class="hint">還沒有批改完成的學生。</p>';
+  const [w, h] = pageMM(), list = chosen();
+  $('pageStyle').textContent = `@page{size:${w}mm ${h}mm;margin:10mm}`;
+  $('preview').style.width = (w - 20) + 'mm'; $('preview').style.minHeight = (h - 20) + 'mm';
+  $('preview').innerHTML = sheetHTML(list) + `<div class="pg" style="height:${h - 20}mm"></div>`;
+  $('pInfo').textContent = `已選 ${list.length} 位。下方是預覽（縮小一半），紅色虛線是一張紙的範圍，超出的部分會印在下一張。`;
+  $('doPrint').disabled = !list.length;
+}
+function buildPrint() { const list = chosen(); $('printArea').innerHTML = sheetHTML(list); const [w, h] = pageMM(); $('pageStyle').textContent = `@page{size:${w}mm ${h}mm;margin:10mm}`; return list.length; }
 $('printBtn').addEventListener('click', () => {
-  if (!buildPrint()) { $('list').insertAdjacentHTML('afterbegin', '<section class="err-box">還沒有批改完成的學生，無法列印。</section>'); return; }
-  window.print();
+  if (!pickable().length) return toast('還沒有批改完成的學生，無法列印。', 'warn');
+  $('printPanel').hidden = false; renderPrintPanel(); $('printPanel').scrollIntoView({ behavior: 'smooth' });
 });
+for (const id of ['paper', 'orient', 'slipH', 'slipW', 'slipF', 'slipGap', 'slipAI']) $(id).addEventListener('change', renderPrintPanel);
+$('pStu').addEventListener('change', e => {
+  const id = e.target.dataset.pid; if (!id) return;
+  if (!pSel) pSel = new Set(pickable().map(s => s.id));
+  e.target.checked ? pSel.add(id) : pSel.delete(id); renderPrintPanel();
+});
+$('pAll').addEventListener('click', () => { pSel = null; renderPrintPanel(); });
+$('pNone').addEventListener('click', () => { pSel = new Set(); renderPrintPanel(); });
+$('closePrint').addEventListener('click', () => { $('printPanel').hidden = true; });
+$('doPrint').addEventListener('click', () => { if (!buildPrint()) return toast('請至少選一位學生。', 'warn'); window.print(); });
 window.addEventListener('beforeprint', buildPrint);
 
 /* ---------- 啟動 ---------- */
