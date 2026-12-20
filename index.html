@@ -54,6 +54,18 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 .ai{margin:6px 0 0;font-size:14px;color:#123a8a;background:#eef3ff;border-radius:8px;padding:4px 10px;display:inline-block}
 .err-box{color:var(--red);font-size:14px;white-space:pre-wrap}
 #printArea{display:none}
+#viewer{position:fixed;inset:0;background:rgba(10,14,24,.96);z-index:8;display:flex;flex-direction:column}
+#viewer[hidden]{display:none}
+.vbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;color:#fff;font-weight:600}
+.vbtns{display:flex;flex-wrap:wrap;gap:6px}
+.vb{background:#fff;color:#123a8a;border-color:#fff;min-width:44px;justify-content:center;font-size:20px}
+#vZoom{font-size:16px}
+.vbody{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;-webkit-overflow-scrolling:touch}
+.vbody img{max-width:100%;max-height:100%;object-fit:contain;background:#fff}
+.vbody.big{display:block}
+.vbody.big img{max-width:none;max-height:none;width:220%}
+.vnote{color:#cfd8ea;text-align:center;margin:0;padding:8px 12px 14px;font-size:14px}
+.thumb canvas,.page canvas{cursor:zoom-in}
 #toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,calc(100% - 24px));padding:12px 16px;border-radius:10px;font-size:16px;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:9;cursor:pointer;background:#123a8a;color:#fff;white-space:pre-line}
 #toast.err{background:#b42323}#toast.warn{background:#9a5a00}#toast.ok{background:#0a7a42}
 .busybar{margin-top:10px;padding:10px 12px;border-radius:8px;background:#e8efff;color:#123a8a;font-weight:600}
@@ -141,7 +153,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
     <button id="runAll">全部批改</button>
     <button class="ghost" id="printBtn">列印評語剪貼單</button>
   </div>
-  <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
+  <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
   <div class="row"><button class="ghost small" id="clearAll">清空全部學生</button></div>
 </section>
 
@@ -177,7 +189,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 
 <section id="tray" hidden>
   <h2>匯入的照片（<span id="trayN"></span> 張）</h2>
-  <p class="hint">照片依選取順序排列。預設每張是一位學生；如果某張是前一張的下一頁，勾選「接續上一張」。照片歪了可先按「↻」。</p>
+  <p class="hint">照片依選取順序排列。預設每張是一位學生；如果某張是前一張的下一頁，勾選「接續上一張」。照片歪了可先按「↻」；點縮圖可放大檢查。</p>
   <div class="row"><button class="ghost small" id="trayEach">每張一位學生</button><button class="ghost small" id="trayOne">全部同一位學生</button><button class="ghost small" id="trayPairs">每兩張一位學生</button></div>
   <div class="thumbs" id="trayList"></div>
   <div class="row"><button id="trayOk"></button><button class="ghost" id="trayCancel">取消</button></div>
@@ -187,6 +199,18 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 </main>
 
 <style id="pageStyle">@page{size:210mm 297mm;margin:10mm}</style>
+<div id="viewer" hidden role="dialog" aria-modal="true" aria-label="照片檢視">
+  <div class="vbar">
+    <span id="vTitle"></span>
+    <span class="vbtns">
+      <button class="vb" id="vPrev" aria-label="上一張">‹</button><button class="vb" id="vNext" aria-label="下一張">›</button>
+      <button class="vb" id="vRotL" aria-label="向左轉">↺</button><button class="vb" id="vRotR" aria-label="向右轉">↻</button>
+      <button class="vb" id="vZoom">放大</button><button class="vb" id="vClose" aria-label="關閉">✕</button>
+    </span>
+  </div>
+  <div class="vbody" id="vBody"><img id="vImg" alt="作文照片"></div>
+  <p class="vnote" id="vNote"></p>
+</div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="printArea"></div>
 
@@ -696,6 +720,47 @@ $('clearAll').addEventListener('click', () => {
   const b = $('clearAll');
   if (b.dataset.armed) { students.forEach(s => del(s.id)); students = []; render(); b.textContent = '清空全部學生'; delete b.dataset.armed; }
   else { b.dataset.armed = 1; b.textContent = '再按一次確認清空'; setTimeout(() => { b.textContent = '清空全部學生'; delete b.dataset.armed; }, 4000); }
+});
+
+/* ---------- 放大檢視照片 ---------- */
+let vw = null; // { kind: 'stu' | 'tray', si, pi }
+const vPages = () => vw.kind === 'tray' ? tray : students[vw.si]?.pages || [];
+async function showViewer() {
+  const ps = vPages(); if (!ps.length) return closeViewer();
+  vw.pi = Math.max(0, Math.min(vw.pi, ps.length - 1));
+  const p = ps[vw.pi], s = vw.kind === 'stu' ? students[vw.si] : null;
+  const graded = !!(s && s.result);
+  let who;
+  if (vw.kind === 'tray') { let si = 0, pi = 0; tray.forEach((t, i) => { if (i <= vw.pi) { if (i && t.cont) pi++; else { si++; pi = 1; } } }); who = `匯入的照片：學生 ${si}・第 ${pi} 頁`; }
+  else who = `${s.result?.name || '學生 ' + (vw.si + 1)}・第 ${vw.pi + 1} 頁（共 ${ps.length} 頁）`;
+  $('vTitle').textContent = who;
+  $('vPrev').disabled = vw.pi === 0; $('vNext').disabled = vw.pi === ps.length - 1;
+  $('vRotL').hidden = $('vRotR').hidden = graded;
+  $('vNote').textContent = graded ? '這是批改後的標註圖。如果照片方向不對，關閉後按縮圖下的「↻」轉正，再重新批改。' : '確認照片拍得正、字看得清楚。方向不對就按 ↺ 或 ↻；可以按「放大」或用兩指放大檢查字跡。';
+  $('viewer').hidden = false;
+  let src;
+  if (graded) { const cv = $('list').querySelector(`[data-pg="${vw.si}-${vw.pi}"]`); src = cv ? cv.toDataURL('image/jpeg', .9) : p.img; }
+  else src = (await renderPage(p, 2400, 1e9)).toDataURL('image/jpeg', .9);
+  $('vImg').src = src;
+}
+function closeViewer() { $('viewer').hidden = true; $('vImg').removeAttribute('src'); $('vBody').classList.remove('big'); $('vZoom').textContent = '放大'; vw = null; }
+function rotateViewer(d) {
+  const p = vPages()[vw.pi]; p.rot = (p.rot + d + 360) % 360;
+  if (vw.kind === 'tray') renderTray(); else { const s = students[vw.si]; save(s); render(); }
+  showViewer();
+}
+$('vClose').addEventListener('click', closeViewer);
+$('vPrev').addEventListener('click', () => { vw.pi--; showViewer(); });
+$('vNext').addEventListener('click', () => { vw.pi++; showViewer(); });
+$('vRotL').addEventListener('click', () => rotateViewer(-90));
+$('vRotR').addEventListener('click', () => rotateViewer(90));
+$('vZoom').addEventListener('click', () => { const b = $('vBody').classList.toggle('big'); $('vZoom').textContent = b ? '符合畫面' : '放大'; });
+document.addEventListener('keydown', e => { if (!vw) return; if (e.key === 'Escape') closeViewer(); if (e.key === 'ArrowLeft' && vw.pi > 0) { vw.pi--; showViewer(); } if (e.key === 'ArrowRight' && vw.pi < vPages().length - 1) { vw.pi++; showViewer(); } });
+document.addEventListener('click', e => {
+  const c = e.target.closest('canvas[data-th],canvas[data-tr],canvas[data-pg]'); if (!c) return;
+  if (c.dataset.tr != null) vw = { kind: 'tray', pi: +c.dataset.tr };
+  else { const [si, pi] = (c.dataset.th || c.dataset.pg).split('-').map(Number); vw = { kind: 'stu', si, pi }; }
+  showViewer();
 });
 
 /* ---------- 直書剪貼單 ---------- */
