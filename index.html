@@ -480,7 +480,7 @@ $('loadModels').addEventListener('click', async () => {
 const BOX = { type: 'object', additionalProperties: false, required: ['x1', 'y1', 'x2', 'y2'], properties: { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' } } };
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['name', 'class_info', 'title', 'writing_direction', 'transcription', 'grid', 'errors', 'good_sentences', 'idioms', 'level', 'level_reason', 'comment'],
+  required: ['name', 'class_info', 'title', 'writing_direction', 'transcription', 'grid', 'errors', 'good_sentences', 'idioms', 'paragraph_starts', 'level', 'level_reason', 'comment'],
   properties: {
     name: { type: 'string', description: '學生姓名，看不清楚就留空字串' },
     class_info: { type: 'string', description: '例如 6年3班18號' },
@@ -512,6 +512,8 @@ const SCHEMA = {
     good_sentences: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['page', 'text', 'why', 'boxes'],
       properties: { page: { type: 'integer' }, text: { type: 'string' }, why: { type: 'string' },
         boxes: { type: 'array', description: '佳句每一行（或一欄）各一個外框', items: BOX } } } },
+    paragraph_starts: { type: 'array', description: '每一段第一行在 grid.lines 的位置（不含題目、姓名那幾行）', items: { type: 'object', additionalProperties: false,
+      required: ['page', 'line'], properties: { page: { type: 'integer' }, line: { type: 'integer', description: '從 0 開始' } } } },
     idioms: { type: 'array', description: '學生用到的成語（四字成語或常見固定成語），用對用錯都列', items: { type: 'object', additionalProperties: false,
       required: ['page', 'text', 'ok', 'meaning'], properties: {
         page: { type: 'integer' }, text: { type: 'string', description: '照學生寫的字抄，和 grid 一致' },
@@ -582,7 +584,7 @@ function locate(r) {
     const geo = L.map((l, i) => ({ c: good ? fit[i] : raw[i], s: st[i], e: en[i] }));
     const seq = [];
     L.forEach((l, li) => [...l.cells].forEach((ch, ci) => { if (!isBlank(ch)) seq.push({ li, ci, ch: normCh(ch) }); }));
-    pages[gp.page] = { N, geo, pitch, seq, str: seq.map(q => q.ch).join(''), cell: (Math.abs(med(en) - med(st)) / N) };
+    pages[gp.page] = { N, geo, pitch, seq, rows: L.map(l => [...l.cells]), str: seq.map(q => q.ch).join(''), cell: (Math.abs(med(en) - med(st)) / N) };
   }
   const pos = (P, li, ci) => { const g = P.geo[li], h = (g.e - g.s) / P.N, a = g.s + (ci + .5) * h; return vert ? { x: g.c, y: a } : { x: a, y: g.c }; };
   const norm = t => [...String(t || '')].filter(ch => !isBlank(ch)).map(normCh).join('');
@@ -623,6 +625,23 @@ function locate(r) {
     gs.exact = true;
   }
   r.locateInfo = tot ? `${hit}/${tot}` : '';
+  // 段落開頭要空兩格：AI 指出的段首，加上「上一行沒寫滿就換行」的行
+  r.errors = r.errors.filter(e => e.kind !== '空格');
+  const starts = new Set((Array.isArray(r.paragraph_starts) ? r.paragraph_starts : []).map(q => q.page + ':' + q.line));
+  for (const [pg, P] of Object.entries(pages)) {
+    const lead = row => { let k = 0; while (k < row.length && isBlank(row[k])) k++; return k; };
+    const hasText = row => row.some(ch => !isBlank(ch));
+    P.rows.forEach((row, li) => {
+      if (!hasText(row)) return;
+      const n = lead(row), prev = P.rows[li - 1];
+      const heur = prev && hasText(prev) && prev.length - 1 - [...prev].reverse().findIndex(ch => !isBlank(ch)) < P.N - 2 && n < 4;
+      if (!(starts.has(pg + ':' + li) || heur) || n === 2) return;
+      const a = pos(P, li, 0), b = pos(P, li, 1), h = Math.min(P.pitch, P.cell);
+      r.errors.push({ page: +pg, kind: '空格', context: row.join('').replace(/[\s　□]+/g, '').slice(0, 10), wrong: `空 ${n} 格`, fix: '空兩格',
+        note: `段落開頭要空兩格（這裡空了 ${n} 格）`, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, size: h * .9, confident: true, located: true,
+        box: vert ? { x1: a.x - h * .45, x2: a.x + h * .45, y1: a.y - h * .5, y2: b.y + h * .5 } : { x1: a.x - h * .5, x2: b.x + h * .5, y1: a.y - h * .45, y2: a.y + h * .45 } });
+    });
+  }
 }
 
 const runs = {}; // 學生 id → AbortController
@@ -793,10 +812,12 @@ function drawPage(canvas, img, r, pi) {
     if (!e.confident) g.setLineDash([lw * 2, lw * 2]);
     if (e.kind === '錯字') { g.beginPath(); g.arc(e.x, e.y, rad, 0, Math.PI * 2); g.stroke(); }
     else if (e.kind === '標點') { const d = rad * .7; g.beginPath(); g.moveTo(e.x - d, e.y - d); g.lineTo(e.x + d, e.y + d); g.moveTo(e.x + d, e.y - d); g.lineTo(e.x - d, e.y + d); g.stroke(); }
+    else if (e.kind === '空格' && e.box) { const b = e.box; g.setLineDash([lw * 2.5, lw * 1.5]); g.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1); }
     else { g.beginPath(); if (vert) { g.moveTo(e.x + rad, e.y - rad * 1.4); g.lineTo(e.x + rad, e.y + rad * 1.4); } else { g.moveTo(e.x - rad * 1.4, e.y + rad); g.lineTo(e.x + rad * 1.4, e.y + rad); } g.setLineDash([lw * 2, lw * 2]); g.stroke(); }
     g.setLineDash([]);
     const fix = (e.fix || '').slice(0, 12) || '刪';
-    if (vert) label(fix, e.x + rad + lw, e.y, color, fs, true); else label(fix, e.x - fs / 2, e.y - rad - fs * .7, color, fs);
+    if (e.kind === '空格' && e.box) { if (vert) label(fix, e.box.x2 + lw, e.box.y1 + fs * .6, color, fs, true); else label(fix, e.box.x1, e.box.y1 - fs * .7, color, fs); }
+    else if (vert) label(fix, e.x + rad + lw, e.y, color, fs, true); else label(fix, e.x - fs / 2, e.y - rad - fs * .7, color, fs);
   }
   // 標示是哪一位 AI 老師批改的
   if (r.aiVision) {
@@ -831,7 +852,7 @@ function render() {
       <div class="row" style="margin-top:8px"><button class="ghost small" data-act="stop" data-s="${si}">停止</button>${others.length ? `<label for="sw-${si}" style="margin:0">改請</label>${swSel}<button class="small" data-act="swaprun" data-s="${si}">換老師批改</button>` : ''}</div></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
     let body = '';
     if (r) {
-      body = `<div class="legend"><span><b style="background:${COL.mark()}"></b>圈＝錯字、叉＝標點、虛線＝用詞建議、波浪線＝佳句、雙直線＝成語，旁邊直寫的是更正</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
+      body = `<div class="legend"><span><b style="background:${COL.mark()}"></b>圈＝錯字、叉＝標點、虛線＝用詞建議、虛線框＝段落開頭要空兩格、波浪線＝佳句、雙直線＝成語，旁邊直寫的是更正</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
       <div class="pages">${s.pages.map((p, pi) => `<div class="page"><canvas data-pg="${si}-${pi}"></canvas>
         <div class="row" style="margin-top:6px"><button class="ghost small" data-act="dl" data-s="${si}" data-p="${pi}">下載標註圖（第 ${pi + 1} 頁）</button></div></div>`).join('')}</div>
       <details open><summary>錯誤清單（${r.errors.filter(e => e.on).length}）— 不對的可以按「移除」</summary>
