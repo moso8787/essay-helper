@@ -700,9 +700,10 @@ function locate(r) {
 }
 
 const runs = {}; // 學生 id → AbortController
-// 太久時換老師的順序：先換 Gemini 另一組金鑰，再換 Claude，最後才是看圖比較不準的 DeepSeek、Groq
+// 太久時換老師的順序：先換 Gemini 另一組金鑰，再換 Claude
 function nextProv(tried) {
-  const cand = [...gemAll().map(x => gemAll().length > 1 ? 'gemini#' + x.n : 'gemini'), 'claude', 'deepseek', 'groq'];
+  // 看圖只交給看得懂手寫的 Gemini（另一組金鑰）或 Claude；DeepSeek、Groq 只負責之後的錯字複查和評語
+  const cand = [...gemAll().map(x => gemAll().length > 1 ? 'gemini#' + x.n : 'gemini'), 'claude'];
   return cand.find(c => !tried.includes(c) && keyOf(c.split('#')[0]));
 }
 async function grade(s, vpO, tried = []) {
@@ -712,7 +713,11 @@ async function grade(s, vpO, tried = []) {
   tried = [...tried, vp === 'gemini' && gemAll().length > 1 ? 'gemini#' + gemKeys()[0].n : vp];
   const ctrl = new AbortController(); runs[s.id] = ctrl;
   const T = +$('tmo').value;
-  const timer = T ? setTimeout(() => ctrl.abort('timeout'), T * 1000) : 0;
+  // 太久時：有 Gemini 另一組（或 Claude）就換；沒有的話繼續等，不會改給 DeepSeek 看圖
+  const timer = T ? setTimeout(() => {
+    if ($('autoSw').value === '1' && !nextProv(tried)) { s.step = `${PROV[vp].name} 已超過 ${T} 秒，沒有其他看圖的老師可換，繼續等它看完…（也可以按「停止」）`; render(); return; }
+    ctrl.abort('timeout');
+  }, T * 1000) : 0;
   s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
