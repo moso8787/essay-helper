@@ -135,6 +135,10 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
       <div>
         <label for="topic">作文題目（可留空，會自動辨識）</label>
         <input id="topic" type="text" placeholder="例如：寫一封信給未來的自己">
+        <label for="markColor">照片上的標註顏色</label>
+        <select id="markColor"><option value="red" selected>紅色</option><option value="blue">藍色</option><option value="green">綠色</option></select>
+        <label for="markSize">更正字的大小</label>
+        <select id="markSize"><option value="0.8">小</option><option value="1" selected>中</option><option value="1.25">大</option><option value="1.5">特大</option></select>
         <label for="tmo">批改超過多久算太久</label>
         <select id="tmo"><option value="60">60 秒</option><option value="90">90 秒</option><option value="120" selected>2 分鐘</option><option value="180">3 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
@@ -245,7 +249,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'markColor', 'markSize'];
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
@@ -459,6 +463,7 @@ async function listModels(prov, diag) {
   const ms = prov === 'gemini' ? (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name)).map(m => m.name.replace('models/', '')) : (j.data || []).map(m => m.id);
   return diag ? { ok: true, msg: '' } : ms;
 }
+$('markColor').addEventListener('change', () => render()); $('markSize').addEventListener('change', () => render());
 $('loadModels').addEventListener('click', async () => {
   $('modelHint').textContent = '載入中…';
   const msgs = [];
@@ -620,7 +625,7 @@ $('runAll').addEventListener('click', async () => {
 setInterval(() => document.querySelectorAll('[data-elapsed]').forEach(el => { const s = students.find(x => x.id === el.dataset.elapsed); if (s?.started) el.textContent = Math.round((Date.now() - s.started) / 1000) + ' 秒'; }), 1000);
 
 /* ---------- 在照片上畫標註 ---------- */
-const COL = { blue: '#1f5fd6', green: '#0a9a52', orange: '#e07800', purple: '#8b3fd1' };
+const COL = { blue: '#1f5fd6', green: '#0a9a52', orange: '#e07800', purple: '#8b3fd1', mark: () => ({ red: '#e0201b', blue: '#1f5fd6', green: '#0a8a45' })[$('markColor')?.value] || '#e0201b' };
 function drawPage(canvas, img, r, pi) {
   canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
   const g = canvas.getContext('2d'); g.drawImage(img, 0, 0);
@@ -630,16 +635,25 @@ function drawPage(canvas, img, r, pi) {
   const cs = sizes.length ? sizes[sizes.length >> 1] : Math.max(canvas.width, canvas.height) / 40;
   const lw = Math.max(2, cs / 12);
   g.lineCap = 'round'; g.lineJoin = 'round';
-  const label = (txt, x, y, color, fs) => {
-    g.font = `700 ${fs}px "Noto Sans TC", sans-serif`; g.textBaseline = 'middle';
-    const w = g.measureText(txt).width;
-    g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(x - 2, y - fs * .6, w + 4, fs * 1.2);
-    g.fillStyle = color; g.fillText(txt, x, y);
+  // 文字加白邊，直書時一字一字往下排；x 是文字左緣，y 是第一個字的中心
+  const label = (txt, x, y, color, fs, v) => {
+    g.font = `700 ${fs}px "Noto Sans TC", "PingFang TC", sans-serif`; g.textBaseline = 'middle'; g.textAlign = 'center';
+    g.lineWidth = Math.max(3, fs / 5); g.strokeStyle = 'rgba(255,255,255,.95)'; g.fillStyle = color;
+    const chars = v ? [...txt] : [txt];
+    if (v) y = Math.max(fs, Math.min(y, canvas.height - fs * 1.2 - (chars.length - 1) * fs * 1.05));
+    chars.forEach((ch, i) => {
+      const cx = v ? x + fs / 2 : x + g.measureText(txt).width / 2, cy = y + (v ? i * fs * 1.05 : 0);
+      const rot = v && /[（）()「」『』—…－\-～~]/.test(ch);
+      g.save(); g.translate(cx, cy); if (rot) g.rotate(Math.PI / 2);
+      g.strokeText(ch, 0, 0); g.fillText(ch, 0, 0); g.restore();
+    });
+    g.textAlign = 'start';
   };
+  const RED = COL.mark(), BIG = +($('markSize')?.value || 1);
   // 佳句：沿著右側（直書）或下方（橫書）畫綠色波浪線
   for (const gs of r.good_sentences) {
     if (!gs.on || gs.page !== pi + 1) continue;
-    g.strokeStyle = COL.green; g.lineWidth = lw;
+    g.strokeStyle = RED; g.lineWidth = lw;
     gs.boxes.forEach((b, bi) => {
       const x1 = Math.min(b.x1, b.x2), x2 = Math.max(b.x1, b.x2), y1 = Math.min(b.y1, b.y2), y2 = Math.max(b.y1, b.y2);
       const amp = cs / 9, per = cs / 2.2;
@@ -647,22 +661,23 @@ function drawPage(canvas, img, r, pi) {
       if (vert) { const X = x2 + cs * .18; for (let t = 0; t <= y2 - y1; t += 2) g.lineTo(X + amp * Math.sin(t / per * Math.PI * 2), y1 + t); }
       else { const Y = y2 + cs * .18; for (let t = 0; t <= x2 - x1; t += 2) g.lineTo(x1 + t, Y + amp * Math.sin(t / per * Math.PI * 2)); }
       g.stroke();
-      if (bi === 0) label('佳句', vert ? x2 + cs * .35 : x1, vert ? y1 - cs * .2 : y2 + cs * .7, COL.green, cs * .45);
+      const lf = Math.max(16, cs * .55 * BIG);
+      if (bi === 0) { if (vert) label('佳句', x2 + cs * .3, y1 + lf * .5, RED, lf, true); else label('佳句', x1, y2 + cs * .3 + lf * .7, RED, lf); }
     });
   }
   // 錯字、標點、用詞
   for (const e of r.errors) {
     if (!e.on || e.page !== pi + 1) continue;
-    const s = e.size || cs, rad = s * .62, fs = Math.max(14, s * .62);
-    const color = !e.confident ? COL.purple : e.kind === '用詞' ? COL.orange : COL.blue;
+    const s = e.size || cs, rad = s * .62, fs = Math.max(18, s * .85 * BIG);
+    const color = !e.confident ? COL.purple : RED;
     g.strokeStyle = color; g.lineWidth = lw;
     if (!e.confident) g.setLineDash([lw * 2, lw * 2]);
     if (e.kind === '錯字') { g.beginPath(); g.arc(e.x, e.y, rad, 0, Math.PI * 2); g.stroke(); }
     else if (e.kind === '標點') { const d = rad * .7; g.beginPath(); g.moveTo(e.x - d, e.y - d); g.lineTo(e.x + d, e.y + d); g.moveTo(e.x + d, e.y - d); g.lineTo(e.x - d, e.y + d); g.stroke(); }
     else { g.beginPath(); if (vert) { g.moveTo(e.x + rad, e.y - rad * 1.4); g.lineTo(e.x + rad, e.y + rad * 1.4); } else { g.moveTo(e.x - rad * 1.4, e.y + rad); g.lineTo(e.x + rad * 1.4, e.y + rad); } g.setLineDash([lw * 2, lw * 2]); g.stroke(); }
     g.setLineDash([]);
-    const fix = (e.fix || '').slice(0, 8) || '刪';
-    if (vert) label(fix, e.x + rad + 3, e.y, color, fs); else label(fix, e.x - fs / 2, e.y - rad - fs * .7, color, fs);
+    const fix = (e.fix || '').slice(0, 12) || '刪';
+    if (vert) label(fix, e.x + rad + lw, e.y, color, fs, true); else label(fix, e.x - fs / 2, e.y - rad - fs * .7, color, fs);
   }
   // 標示是哪一位 AI 老師批改的
   if (r.aiVision) {
@@ -697,7 +712,7 @@ function render() {
       <div class="row" style="margin-top:8px"><button class="ghost small" data-act="stop" data-s="${si}">停止</button>${others.length ? `<label for="sw-${si}" style="margin:0">改請</label>${swSel}<button class="small" data-act="swaprun" data-s="${si}">換老師批改</button>` : ''}</div></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
     let body = '';
     if (r) {
-      body = `<div class="legend"><span><b style="background:${COL.blue}"></b>錯字（圈）／標點（叉）</span><span><b style="background:${COL.green}"></b>佳句</span><span><b style="background:${COL.orange}"></b>用詞建議</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
+      body = `<div class="legend"><span><b style="background:${COL.mark()}"></b>圈＝錯字、叉＝標點、虛線＝用詞建議、波浪線＝佳句，旁邊直寫的是更正</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
       <div class="pages">${s.pages.map((p, pi) => `<div class="page"><canvas data-pg="${si}-${pi}"></canvas>
         <div class="row" style="margin-top:6px"><button class="ghost small" data-act="dl" data-s="${si}" data-p="${pi}">下載標註圖（第 ${pi + 1} 頁）</button></div></div>`).join('')}</div>
       <details open><summary>錯誤清單（${r.errors.filter(e => e.on).length}）— 不對的可以按「移除」</summary>
