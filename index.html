@@ -54,6 +54,12 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 .ai{margin:6px 0 0;font-size:14px;color:#123a8a;background:#eef3ff;border-radius:8px;padding:4px 10px;display:inline-block}
 .err-box{color:var(--red);font-size:14px;white-space:pre-wrap}
 #printArea{display:none}
+#toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,calc(100% - 24px));padding:12px 16px;border-radius:10px;font-size:16px;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:9;cursor:pointer;background:#123a8a;color:#fff;white-space:pre-line}
+#toast.err{background:#b42323}#toast.warn{background:#9a5a00}#toast.ok{background:#0a7a42}
+.busybar{margin-top:10px;padding:10px 12px;border-radius:8px;background:#e8efff;color:#123a8a;font-weight:600}
+.busybar i{display:inline-block;width:14px;height:14px;border:3px solid #9db7ef;border-top-color:#1f5fd6;border-radius:50%;animation:sp 1s linear infinite;vertical-align:-2px;margin-right:8px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.busybar i{animation:none}}
 @media (max-width:600px){h1{font-size:24px}.thumb{width:96px}}
 /* ---------- 列印：直書剪貼單 ---------- */
 @page{size:A4 portrait;margin:10mm}
@@ -86,7 +92,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <label for="key_groq">Groq 金鑰</label><input id="key_groq" type="password" autocomplete="off" placeholder="gsk_...">
         <label for="key_deepseek">DeepSeek 金鑰</label><input id="key_deepseek" type="password" autocomplete="off" placeholder="sk-...">
         <label for="key_claude">Claude 金鑰（選填）</label><input id="key_claude" type="password" autocomplete="off" placeholder="sk-ant-...">
-        <div class="row" style="margin-top:6px"><button class="ghost small" id="saveKey">儲存金鑰</button><button class="ghost small" id="clearKey">清除全部金鑰</button></div>
+        <div class="row" style="margin-top:6px"><button class="ghost small" id="saveKey">儲存金鑰</button><button class="ghost small" id="clearKey">清除全部金鑰</button><button class="ghost small" id="testKey">測試金鑰</button></div>
         <p class="hint" id="keyState"></p>
       </div>
       <div>
@@ -147,12 +153,23 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <div id="list"></div>
 </main>
 
+<div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="printArea"></div>
 
 <script type="module">
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let toastT = 0;
+function toast(msg, type = 'info', ms) {
+  const t = document.getElementById('toast'); if (!t) return;
+  t.textContent = msg; t.className = type; t.hidden = false; clearTimeout(toastT);
+  const keep = ms ?? (type === 'err' ? 0 : 5000);
+  if (keep) toastT = setTimeout(() => t.hidden = true, keep);
+}
+document.addEventListener('click', e => { if (e.target.id === 'toast') e.target.hidden = true; });
+window.addEventListener('error', e => toast('程式發生錯誤：' + (e.message || e), 'err'));
+window.addEventListener('unhandledrejection', e => toast('程式發生錯誤：' + (e.reason?.message || e.reason), 'err'));
 const TONES = ['', '中肯（優缺點並陳）', '溫和', '鼓勵', '很鼓勵', '幾乎全是讚美'];
 
 /* ---------- 設定 ---------- */
@@ -184,24 +201,45 @@ const keyState = () => {
 $('saveKey').addEventListener('click', () => { for (const p in PROV) { const el = $('key_' + p), k = el.value.trim(); if (k) { LS('eh_key_' + p, k); el.value = ''; } } keyState(); });
 $('clearKey').addEventListener('click', () => { for (const p in PROV) LS('eh_key_' + p, null); keyState(); });
 keyState();
+$('testKey').addEventListener('click', async () => {
+  const ps = Object.keys(PROV).filter(p => p !== 'claude' && keyOf(p));
+  if (!ps.length) return toast('還沒有儲存任何金鑰。請先輸入金鑰，再按「儲存金鑰」。', 'warn');
+  $('keyState').textContent = '測試中…'; toast('正在測試金鑰…', 'info', 0);
+  const out = [];
+  for (const p of ps) { const r = await listModels(p, true); out.push(`${PROV[p].name}：${r.ok ? '可以使用 ✓' : r.msg}`); }
+  $('keyState').textContent = out.join('；');
+  toast(out.join('\n'), out.some(x => !x.includes('✓')) ? 'err' : 'ok', 8000);
+});
 const aiLabel = (p, m) => `${PROV[p]?.name || p}（${m}）`;
 
 /* ---------- 儲存（IndexedDB） ---------- */
 let db = null;
-const dbReady = new Promise(res => {
+// iPhone／iPad 的 Safari 在切到相簿或背景時可能會中斷資料庫連線，所以失敗時要重新連線
+const openDB = () => new Promise(res => {
   try {
     const r = indexedDB.open('essay-helper', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('students', { keyPath: 'id' });
-    r.onsuccess = () => { db = r.result; res(); };
-    r.onerror = () => res();
-  } catch { res(); }
+    r.onsuccess = () => { db = r.result; db.onclose = () => { db = null; }; res(db); };
+    r.onerror = () => res(null); r.onblocked = () => res(null);
+  } catch { res(null); }
+  setTimeout(() => res(null), 3000);
 });
-const save = s => { if (!db) return; const t = db.transaction('students', 'readwrite'); t.objectStore('students').put(strip(s)); };
-const del = id => { if (!db) return; db.transaction('students', 'readwrite').objectStore('students').delete(id); };
+const dbReady = openDB();
+async function withStore(fn) {
+  for (let i = 0; i < 2; i++) {
+    try { if (!db) await openDB(); if (!db) return; fn(db.transaction('students', 'readwrite').objectStore('students')); return; }
+    catch { db = null; }
+  }
+  toast('這台裝置無法儲存資料（可能是私密瀏覽模式），重新整理後資料會消失，但仍可以批改。', 'warn');
+}
+const save = s => withStore(st => st.put(strip(s)));
+const del = id => withStore(st => st.delete(id));
 const strip = s => ({ ...s, pages: s.pages.map(p => ({ src: p.src, rot: p.rot, img: p.img, w: p.w, h: p.h })), status: s.status === 'run' ? 'new' : s.status });
 const loadAll = () => new Promise(res => {
   if (!db) return res([]);
-  const out = []; const c = db.transaction('students').objectStore('students').openCursor();
+  setTimeout(() => res([]), 4000);
+  const out = [];
+  let c; try { c = db.transaction('students').objectStore('students').openCursor(); } catch { return res([]); }
   c.onsuccess = e => { const cur = e.target.result; if (cur) { out.push(cur.value); cur.continue(); } else res(out.sort((a, b) => a.created - b.created)); };
   c.onerror = () => res([]);
 });
@@ -282,8 +320,11 @@ $('trayOne').addEventListener('click', () => { tray.forEach((t, i) => t.cont = i
 $('trayPairs').addEventListener('click', () => { tray.forEach((t, i) => t.cont = i % 2 === 1); renderTray(); });
 $('trayCancel').addEventListener('click', () => { tray = []; renderTray(); });
 $('trayOk').addEventListener('click', () => {
-  for (const g of groups()) { const s = { id: newId(), created: Date.now() + students.length, pages: g.map(t => ({ src: t.src, rot: t.rot })), status: 'new', result: null, error: '' }; students.push(s); save(s); }
-  tray = []; renderTray(); render(); $('list').scrollIntoView({ behavior: 'smooth' });
+  const gs = groups();
+  for (const g of gs) { const s = { id: newId(), created: Date.now() + students.length, pages: g.map(t => ({ src: t.src, rot: t.rot })), status: 'new', result: null, error: '' }; students.push(s); save(s); }
+  tray = []; renderTray(); render();
+  toast(`已加入 ${gs.length} 位學生。按「全部批改」或各卡片的「批改」開始。`, 'ok');
+  $('list').scrollIntoView({ behavior: 'smooth' });
 });
 addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
 addEventListener('drop', e => { if (e.dataTransfer?.files?.length) { e.preventDefault(); toTray(e.dataTransfer.files); } });
@@ -343,21 +384,24 @@ async function callAI(prov, model, system, text, images, schema) {
   return parseJSON(j.choices?.[0]?.message?.content);
 }
 
-async function listModels(prov) {
-  const key = keyOf(prov); if (!key) return [];
-  try {
-    if (prov === 'gemini') { const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key } }); const j = await r.json(); return (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name)).map(m => m.name.replace('models/', '')); }
-    if (prov === 'groq') { const r = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + key } }); return ((await r.json()).data || []).map(m => m.id); }
-    if (prov === 'deepseek') { const r = await fetch('https://api.deepseek.com/models', { headers: { Authorization: 'Bearer ' + key } }); return ((await r.json()).data || []).map(m => m.id); }
-  } catch { return null; }
-  return [];
+async function listModels(prov, diag) {
+  const key = keyOf(prov); if (!key) return diag ? { ok: false, msg: '沒有金鑰' } : [];
+  const U = { gemini: ['https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { 'x-goog-api-key': key }], groq: ['https://api.groq.com/openai/v1/models', { Authorization: 'Bearer ' + key }], deepseek: ['https://api.deepseek.com/models', { Authorization: 'Bearer ' + key }] }[prov];
+  if (!U) return diag ? { ok: false, msg: '不支援測試' } : [];
+  let r;
+  try { r = await fetch(U[0], { headers: U[1] }); }
+  catch { return diag ? { ok: false, msg: '連不上（網路問題，或這家不允許網頁直接連線）' } : null; }
+  if (!r.ok) return diag ? { ok: false, msg: [400, 401, 403].includes(r.status) ? `金鑰錯誤（${r.status}）` : `錯誤 ${r.status}` } : null;
+  const j = await r.json().catch(() => ({}));
+  const ms = prov === 'gemini' ? (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name)).map(m => m.name.replace('models/', '')) : (j.data || []).map(m => m.id);
+  return diag ? { ok: true, msg: '' } : ms;
 }
 $('loadModels').addEventListener('click', async () => {
   $('modelHint').textContent = '載入中…';
   const msgs = [];
   for (const [p, l] of [[$('vProv').value, 'vList'], [$('cProv').value, 'cList']]) {
     const ms = await listModels(p);
-    if (ms === null) msgs.push(`${PROV[p].name}：連線失敗`); else if (!ms.length) msgs.push(`${PROV[p].name}：沒有金鑰或沒有清單`);
+    if (ms === null) msgs.push(`${PROV[p].name}：連線失敗或金鑰錯誤，請按「測試金鑰」`); else if (!ms.length) msgs.push(`${PROV[p].name}：沒有金鑰或沒有清單`);
     else { $(l).innerHTML = ms.map(m => `<option value="${esc(m)}">`).join(''); msgs.push(`${PROV[p].name}：${ms.length} 個模型，點模型欄位即可選擇`); }
   }
   $('modelHint').textContent = msgs.join('；');
@@ -424,7 +468,7 @@ const COORD = {
 
 async function grade(s) {
   const vp = $('vProv').value, vm = $('vModel').value.trim() || PROV[vp].vision;
-  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); render();
+  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
     s.pages = await Promise.all(s.pages.map(async p => {
@@ -433,6 +477,7 @@ async function grade(s) {
     }));
     const topic = $('topic').value.trim(), extra = $('extra').value.trim();
     const text = `請批改這位學生的作文（共 ${s.pages.length} 頁，依順序）。` + (topic ? `題目：${topic}。` : '') + (extra ? `老師的額外要求：${extra}。` : '') + '\n' + COORD[PROV[vp].coord] + '\n' + tonePrompt(0);
+    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘）`; render();
     const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA);
     r.errors = Array.isArray(r.errors) ? r.errors : []; r.good_sentences = Array.isArray(r.good_sentences) ? r.good_sentences : [];
     if (PROV[vp].coord === 'norm') {
@@ -446,15 +491,16 @@ async function grade(s) {
     r.aiVision = aiLabel(vp, vm); r.aiComment = aiLabel(vp, vm);
     s.result = r; s.status = 'done';
     const cp = $('cProv').value, cm = $('cModel').value.trim() || PROV[cp].text;
-    if (cp !== vp || cm !== vm) { save(s); render(); await regenComment(s); }
+    if (cp !== vp || cm !== vm) { s.status = 'run'; s.step = `批改完成，${PROV[cp].name} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
+    toast(`${r.name || '學生'} 批改完成（${aiLabel(vp, vm)}）`, 'ok');
   } catch (e) {
-    s.status = 'err'; s.error = friendly(e);
+    s.status = 'err'; s.error = friendly(e); toast('批改失敗：' + s.error, 'err');
   }
   save(s); render();
 }
 
-async function regenComment(s) {
-  const r = s.result; s.busy = true; s.error = ''; render();
+async function regenComment(s, inner) {
+  const r = s.result; s.busy = true; s.error = ''; if (!inner) render();
   const cp = $('cProv').value, cm = $('cModel').value.trim() || PROV[cp].text;
   try {
     const errs = r.errors.filter(e => e.on).map(e => `${e.kind}：${e.wrong}→${e.fix}`).join('；') || '無';
@@ -463,8 +509,9 @@ async function regenComment(s) {
       `作文原文：\n${r.transcription}\n\n錯誤：${errs}\n佳句：${goods}\n\n請寫一段評語，用 JSON 回覆，欄位 comment。${tonePrompt(r.teacherLevel)}`, [], CSCHEMA);
     if (!out?.comment) throw new Error('沒有收到評語，請重試。');
     r.comment = out.comment; r.aiComment = aiLabel(cp, cm);
-  } catch (e) { s.error = '評語：' + friendly(e); }
-  s.busy = false; save(s); render();
+    if (!inner) toast('評語已重寫（' + r.aiComment + '）', 'ok');
+  } catch (e) { s.error = '評語：' + friendly(e); toast('寫評語失敗：' + friendly(e), 'err'); }
+  s.busy = false; save(s); if (!inner) render();
 }
 function friendly(e) {
   const st = e?.status;
@@ -476,10 +523,18 @@ function friendly(e) {
 }
 
 $('runAll').addEventListener('click', async () => {
+  const todo = students.filter(s => s.status !== 'done' && s.status !== 'run');
+  if (!students.length) return toast('還沒有學生。請先拍照或匯入照片，並按「加入批改清單」。', 'warn');
+  if (!todo.length) return toast('全部都已經批改完成了。要重來請按各卡片的「重新批改」。', 'info');
+  try { needKey($('vProv').value); } catch (e) { return toast(e.message, 'err'); }
   $('runAll').disabled = true;
-  for (const s of students) if (s.status !== 'done') await grade(s);
-  $('runAll').disabled = false;
+  let i = 0;
+  for (const s of todo) { i++; $('runAll').textContent = `批改中 ${i}/${todo.length}…`; await grade(s); }
+  $('runAll').disabled = false; $('runAll').textContent = '全部批改';
+  const bad = todo.filter(s => s.status === 'err').length;
+  toast(bad ? `完成 ${todo.length - bad} 位，${bad} 位失敗（看卡片上的紅字說明）。` : `全部 ${todo.length} 位都批改完成！`, bad ? 'err' : 'ok', 8000);
 });
+setInterval(() => document.querySelectorAll('[data-elapsed]').forEach(el => { const s = students.find(x => x.id === el.dataset.elapsed); if (s?.started) el.textContent = Math.round((Date.now() - s.started) / 1000) + ' 秒'; }), 1000);
 
 /* ---------- 在照片上畫標註 ---------- */
 const COL = { blue: '#1f5fd6', green: '#0a9a52', orange: '#e07800', purple: '#8b3fd1' };
@@ -551,7 +606,7 @@ function render() {
       <label class="btn ghost small" for="add-${si}" style="align-self:center">＋ 加頁</label><input id="add-${si}" type="file" accept="image/*" multiple hidden data-add="${si}"></div>`;
     const acts = `<div class="row"><button data-act="grade" data-s="${si}" ${s.status === 'run' ? 'disabled' : ''}>${r ? '重新批改' : '批改'}</button>
       <button class="ghost" data-act="rm" data-s="${si}">刪除學生</button></div>`;
-    const err = s.error ? `<p class="err-box">${esc(s.error)}</p>` : '';
+    const err = (s.status === 'run' ? `<div class="busybar"><i></i>${esc(s.step || '批改中…')}　已經 <span data-elapsed="${s.id}">${Math.round((Date.now() - (s.started || Date.now())) / 1000)} 秒</span></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
     let body = '';
     if (r) {
       body = `<div class="legend"><span><b style="background:${COL.blue}"></b>錯字（圈）／標點（叉）</span><span><b style="background:${COL.green}"></b>佳句</span><span><b style="background:${COL.orange}"></b>用詞建議</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
