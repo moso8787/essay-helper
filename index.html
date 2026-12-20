@@ -409,12 +409,30 @@ addEventListener('drop', e => { if (e.dataTransfer?.files?.length) { e.preventDe
 /* ---------- 呼叫 AI ---------- */
 let Anthropic = null;
 const needKey = p => { const k = keyOf(p); if (!k) { $('setDet').open = true; throw new Error(`請先在「設定」輸入並儲存 ${PROV[p].name} 金鑰。`); } return k; };
-function parseJSON(txt) {
+// 修補被截斷的 JSON：補上未結束的字串與括號，必要時往回刪到上一個完整的項目
+function repairJSON(t) {
+  for (let cut = t.length, tries = 0; cut > 0 && tries < 60; tries++) {
+    let u = t.slice(0, cut), st = [], inS = false, esc = false;
+    for (const ch of u) {
+      if (inS) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inS = false; continue; }
+      if (ch === '"') inS = true; else if (ch === '{' || ch === '[') st.push(ch); else if (ch === '}' || ch === ']') st.pop();
+    }
+    if (inS) u += '"';
+    u = u.replace(/[,:\s]+$/, '').replace(/,\s*"[^"]*"$/, '');
+    u += st.reverse().map(c => c === '{' ? '}' : ']').join('');
+    try { return JSON.parse(u); } catch {}
+    const k = Math.max(t.lastIndexOf(',', cut - 1), t.lastIndexOf('{', cut - 1), t.lastIndexOf('[', cut - 1));
+    if (k <= 0) break; cut = k + (t[k] === ',' ? 0 : 1);
+  }
+  return null;
+}
+function parseJSON(txt, who = 'AI', cutOff = false) {
   const t = String(txt || '').replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim();
   try { return JSON.parse(t); } catch {}
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
-  if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
-  throw new Error('AI 回傳的格式不對，請重試或換一個模型。');
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch {} }
+  if (a >= 0) { const r = repairJSON(t.slice(a)); if (r) { r._repaired = true; return r; } }
+  const e = new Error(`${who} 回傳的資料${cutOff ? '太長被截斷' : '格式不對'}，沒辦法讀取。`); e.parse = true; throw e;
 }
 const abortErr = sig => { const e = new Error(sig?.reason === 'timeout' ? '等太久了' : '已停止'); e.aborted = sig?.reason || 'stop'; return e; };
 async function post(url, headers, body, who, signal) {
@@ -426,7 +444,12 @@ async function post(url, headers, body, who, signal) {
   return j;
 }
 // 統一介面：images 是 [{b64, w, h}]，回傳解析好的 JSON 物件
-async function callAI(prov, model, system, text, images, schema, signal) {
+// 格式錯誤時自動再試一次
+async function callAI(...a) {
+  try { return await callAI1(...a); }
+  catch (e) { if (!e.parse || a[6]?.aborted) throw e; toast(`${PROV[a[0]].name} 回傳的格式不對，自動再試一次…`, 'info'); return await callAI1(...a); }
+}
+async function callAI1(prov, model, system, text, images, schema, signal) {
   const who = PROV[prov].name;
   const schemaHint = `\n\n只輸出一個 JSON 物件（不要其他文字），格式符合這個 JSON Schema：\n${JSON.stringify(schema)}`;
   if (prov === 'claude') {
@@ -438,7 +461,7 @@ async function callAI(prov, model, system, text, images, schema, signal) {
     const msg = await cl.beta.messages.stream({ model, max_tokens: 32000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
       output_config: { effort: images.length ? 'medium' : 'low', format: { type: 'json_schema', schema } }, system, messages: [{ role: 'user', content }] }, { signal }).finalMessage().catch(e => { if (signal?.aborted) throw abortErr(signal); throw e; });
     if (msg.stop_reason === 'refusal') throw new Error('Claude 拒絕處理這份內容。');
-    return parseJSON(msg.content.filter(b => b.type === 'text').map(b => b.text).join(''));
+    return parseJSON(msg.content.filter(b => b.type === 'text').map(b => b.text).join(''), 'Claude', msg.stop_reason === 'max_tokens');
   }
   if (prov === 'gemini') {
     needKey('gemini');
@@ -467,11 +490,11 @@ async function geminiOnce(key, model, system, text, images, schema, signal, sche
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const base = { system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }] };
     let j;
-    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema } }, who, signal); }
-    catch (e) { if (e.status !== 400) throw e; parts[parts.length - 1] = { text: text + schemaHint }; j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json' } }, who, signal); }
+    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 32768 } }, who, signal); }
+    catch (e) { if (e.status !== 400) throw e; parts[parts.length - 1] = { text: text + schemaHint }; j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 } }, who, signal); }
     const c = j.candidates?.[0];
     if (!c?.content) throw new Error(`Gemini 沒有回覆（${c?.finishReason || j.promptFeedback?.blockReason || '原因不明'}）。`);
-    return parseJSON(c.content.parts.filter(p => !p.thought).map(p => p.text || '').join(''));
+    return parseJSON(c.content.parts.filter(p => !p.thought).map(p => p.text || '').join(''), 'Gemini', c.finishReason === 'MAX_TOKENS');
   }
 }
 async function callOther(prov, model, system, text, images, schema, signal, schemaHint) {
@@ -481,7 +504,7 @@ async function callOther(prov, model, system, text, images, schema, signal, sche
   if (prov === 'groq' && images.length > 3) throw new Error('Groq 一次最多只能看 3 張照片，請改用 Gemini 或 DeepSeek。');
   const content = images.length ? [...images.flatMap((im, i) => [{ type: 'text', text: `第 ${i + 1} 頁` }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + im.b64 } }]), { type: 'text', text: text + schemaHint }] : text + schemaHint;
   const j = await post(url, { Authorization: 'Bearer ' + needKey(prov) }, { model, messages: [{ role: 'system', content: system }, { role: 'user', content }], response_format: { type: 'json_object' }, max_tokens: 8000 }, who, signal);
-  return parseJSON(j.choices?.[0]?.message?.content);
+  return parseJSON(j.choices?.[0]?.message?.content, who, j.choices?.[0]?.finish_reason === 'length');
 }
 
 async function listModels(prov, diag) {
@@ -695,7 +718,8 @@ async function grade(s, vpO, tried = []) {
     const topic = $('topic').value.trim(), extra = $('extra').value.trim();
     const text = `請批改這位學生的作文（共 ${s.pages.length} 頁，依順序）。` + (topic ? `題目：${topic}。` : '') + (extra ? `老師的額外要求：${extra}。` : '') + '\n' + COORD[PROV[vp].coord] + '\n' + tonePrompt(0);
     s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘${T ? `，超過 ${T} 秒會${$('autoSw').value === '1' ? '自動換老師' : '停下來'}` : ''}）`; render();
-    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal);
+    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal).catch(e => { e.step = '看圖批改'; throw e; });
+    if (r._repaired) toast(`${PROV[vp].name} 回傳的資料不完整（可能太長被截斷），已盡量讀出能用的部分，結果可能有缺漏，必要時請重批。`, 'warn', 9000);
     clearTimeout(timer);
     r.errors = Array.isArray(r.errors) ? r.errors : []; r.good_sentences = Array.isArray(r.good_sentences) ? r.good_sentences : [];
     if (PROV[vp].coord === 'norm') {
@@ -773,12 +797,13 @@ async function regenComment(s, inner) {
   } catch (e) { s.error = '評語：' + friendly(e); toast('寫評語失敗：' + friendly(e), 'err'); }
   s.busy = false; save(s); if (!inner) render();
 }
-function friendly(e) {
+function friendly(e) { const m = friendly0(e); return e?.step ? `【${e.step}】${m}` : m; }
+function friendly0(e) {
   const st = e?.status;
-  if (st === 401 || st === 403) return '金鑰無效或沒有權限，請到「設定」檢查。（' + (e.message || '') + '）';
+  if (st === 401 || st === 403) return `${e.who || ''}金鑰無效或沒有權限，請到「設定」檢查。（` + (e.message || '') + '）';
   if (st === 429) return `${e.who || 'AI 服務'}：請求太頻繁或額度不足${e.who?.startsWith('Gemini') && gemAll().length < 2 ? '。可以在設定加入第二組 Gemini 金鑰，或' : '，可以稍等一下再試，或'}按「換 AI 老師重批」改用別家。`;
-  if (st === 404) return '找不到這個模型，請按「從金鑰載入可用模型」重新選擇。';
-  if (st >= 500) return 'AI 服務暫時忙碌，請稍後重試。';
+  if (st === 404) return `${e.who || ''}找不到這個模型，請按「從金鑰載入可用模型」重新選擇。`;
+  if (st >= 500) return `${e.who || 'AI 服務'}暫時忙碌，請稍後重試或換 AI 老師。`;
   return e?.message || String(e);
 }
 
