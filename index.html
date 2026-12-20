@@ -135,6 +135,10 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
       <div>
         <label for="topic">作文題目（可留空，會自動辨識）</label>
         <input id="topic" type="text" placeholder="例如：寫一封信給未來的自己">
+        <label for="tmo">批改超過多久算太久</label>
+        <select id="tmo"><option value="60">60 秒</option><option value="90">90 秒</option><option value="120" selected>2 分鐘</option><option value="180">3 分鐘</option><option value="0">不限制</option></select>
+        <label for="autoSw">太久時</label>
+        <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
         <label for="extra">老師的額外要求（可留空）</label>
         <input id="extra" type="text" placeholder="例如：特別注意「的、得、地」">
         <label style="display:flex;gap:8px;align-items:center"><input id="slipAI" type="checkbox" checked> 剪貼單上標示 AI 老師名稱</label>
@@ -241,7 +245,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw'];
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
@@ -397,16 +401,17 @@ function parseJSON(txt) {
   if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
   throw new Error('AI 回傳的格式不對，請重試或換一個模型。');
 }
-async function post(url, headers, body, who) {
+const abortErr = sig => { const e = new Error(sig?.reason === 'timeout' ? '等太久了' : '已停止'); e.aborted = sig?.reason || 'stop'; return e; };
+async function post(url, headers, body, who, signal) {
   let r;
-  try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }); }
-  catch { throw new Error(`連不到 ${who}。可能是網路問題，或這家服務不允許網頁直接呼叫，請改用其他 AI 老師。`); }
+  try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal }); }
+  catch { if (signal?.aborted) throw abortErr(signal); throw new Error(`連不到 ${who}。可能是網路問題，或這家服務不允許網頁直接呼叫，請改用其他 AI 老師。`); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || j?.message || r.statusText}`); e.status = r.status; throw e; }
   return j;
 }
 // 統一介面：images 是 [{b64, w, h}]，回傳解析好的 JSON 物件
-async function callAI(prov, model, system, text, images, schema) {
+async function callAI(prov, model, system, text, images, schema, signal) {
   const who = PROV[prov].name;
   const schemaHint = `\n\n只輸出一個 JSON 物件（不要其他文字），格式符合這個 JSON Schema：\n${JSON.stringify(schema)}`;
   if (prov === 'claude') {
@@ -416,7 +421,7 @@ async function callAI(prov, model, system, text, images, schema) {
     images.forEach((im, i) => { content.push({ type: 'text', text: `第 ${i + 1} 頁：寬 ${im.w} 像素、高 ${im.h} 像素` }); content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: im.b64 } }); });
     content.push({ type: 'text', text });
     const msg = await cl.beta.messages.stream({ model, max_tokens: 32000, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
-      output_config: { effort: images.length ? 'medium' : 'low', format: { type: 'json_schema', schema } }, system, messages: [{ role: 'user', content }] }).finalMessage();
+      output_config: { effort: images.length ? 'medium' : 'low', format: { type: 'json_schema', schema } }, system, messages: [{ role: 'user', content }] }, { signal }).finalMessage().catch(e => { if (signal?.aborted) throw abortErr(signal); throw e; });
     if (msg.stop_reason === 'refusal') throw new Error('Claude 拒絕處理這份內容。');
     return parseJSON(msg.content.filter(b => b.type === 'text').map(b => b.text).join(''));
   }
@@ -428,8 +433,8 @@ async function callAI(prov, model, system, text, images, schema) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const base = { system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }] };
     let j;
-    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema } }, who); }
-    catch (e) { if (e.status !== 400) throw e; parts[parts.length - 1] = { text: text + schemaHint }; j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json' } }, who); }
+    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema } }, who, signal); }
+    catch (e) { if (e.status !== 400) throw e; parts[parts.length - 1] = { text: text + schemaHint }; j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json' } }, who, signal); }
     const c = j.candidates?.[0];
     if (!c?.content) throw new Error(`Gemini 沒有回覆（${c?.finishReason || j.promptFeedback?.blockReason || '原因不明'}）。`);
     return parseJSON(c.content.parts.filter(p => !p.thought).map(p => p.text || '').join(''));
@@ -438,7 +443,7 @@ async function callAI(prov, model, system, text, images, schema) {
   const url = prov === 'groq' ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.deepseek.com/chat/completions';
   if (prov === 'groq' && images.length > 3) throw new Error('Groq 一次最多只能看 3 張照片，請改用 Gemini 或 DeepSeek。');
   const content = images.length ? [...images.flatMap((im, i) => [{ type: 'text', text: `第 ${i + 1} 頁` }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + im.b64 } }]), { type: 'text', text: text + schemaHint }] : text + schemaHint;
-  const j = await post(url, { Authorization: 'Bearer ' + needKey(prov) }, { model, messages: [{ role: 'system', content: system }, { role: 'user', content }], response_format: { type: 'json_object' }, max_tokens: 8000 }, who);
+  const j = await post(url, { Authorization: 'Bearer ' + needKey(prov) }, { model, messages: [{ role: 'system', content: system }, { role: 'user', content }], response_format: { type: 'json_object' }, max_tokens: 8000 }, who, signal);
   return parseJSON(j.choices?.[0]?.message?.content);
 }
 
@@ -524,9 +529,16 @@ const COORD = {
   norm: '座標：一律用 0 到 1000 的相對座標，影像左上角是 (0,0)、右下角是 (1000,1000)，x 是水平方向、y 是垂直方向。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；size 是一個字的寬度（同樣以寬度的 1000 分之幾表示）；佳句給每一行（或每一欄）的外框。'
 };
 
-async function grade(s) {
-  const vp = $('vProv').value, vm = $('vModel').value.trim() || PROV[vp].vision;
-  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.started = Date.now(); s.step = '準備照片…'; render();
+const runs = {}; // 學生 id → AbortController
+function nextProv(tried) { return ['gemini', 'deepseek', 'groq', 'claude'].find(p => !tried.includes(p) && keyOf(p)); }
+async function grade(s, vpO, tried = []) {
+  const vp = vpO || $('vProv').value;
+  const vm = vpO && vpO !== $('vProv').value ? PROV[vp].vision : ($('vModel').value.trim() || PROV[vp].vision);
+  tried = [...tried, vp];
+  const ctrl = new AbortController(); runs[s.id] = ctrl;
+  const T = +$('tmo').value;
+  const timer = T ? setTimeout(() => ctrl.abort('timeout'), T * 1000) : 0;
+  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
     s.pages = await Promise.all(s.pages.map(async p => {
@@ -535,8 +547,9 @@ async function grade(s) {
     }));
     const topic = $('topic').value.trim(), extra = $('extra').value.trim();
     const text = `請批改這位學生的作文（共 ${s.pages.length} 頁，依順序）。` + (topic ? `題目：${topic}。` : '') + (extra ? `老師的額外要求：${extra}。` : '') + '\n' + COORD[PROV[vp].coord] + '\n' + tonePrompt(0);
-    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘）`; render();
-    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA);
+    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘${T ? `，超過 ${T} 秒會${$('autoSw').value === '1' ? '自動換老師' : '停下來'}` : ''}）`; render();
+    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal);
+    clearTimeout(timer);
     r.errors = Array.isArray(r.errors) ? r.errors : []; r.good_sentences = Array.isArray(r.good_sentences) ? r.good_sentences : [];
     if (PROV[vp].coord === 'norm') {
       const P = i => s.pages[Math.min(Math.max((i | 0) - 1, 0), s.pages.length - 1)];
@@ -552,8 +565,20 @@ async function grade(s) {
     if (cp !== vp || cm !== vm) { s.status = 'run'; s.step = `批改完成，${PROV[cp].name} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
     toast(`${r.name || '學生'} 批改完成（${aiLabel(vp, vm)}）`, 'ok');
   } catch (e) {
-    s.status = 'err'; s.error = friendly(e); toast('批改失敗：' + s.error, 'err');
+    clearTimeout(timer);
+    const who = PROV[vp].name;
+    const swap = typeof e.aborted === 'string' && e.aborted.startsWith('swap:') ? e.aborted.slice(5) : null;
+    const nx = swap || (e.aborted === 'timeout' && $('autoSw').value === '1' ? nextProv(tried) : null);
+    if (nx) {
+      delete runs[s.id];
+      toast(swap ? `已停止 ${who}，改請 ${PROV[nx].name} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${PROV[nx].name} 批改。`, 'warn');
+      return grade(s, nx, swap ? [] : tried);
+    }
+    s.status = 'err';
+    s.error = e.aborted === 'timeout' ? `${who} 超過 ${T} 秒還沒批完，已停止。可以按下面「換 AI 老師重批」改用別家，或稍後再試。` : e.aborted ? `已停止 ${who} 的批改。` : friendly(e);
+    toast(s.error, e.aborted === 'stop' ? 'info' : 'err');
   }
+  delete runs[s.id];
   save(s); render();
 }
 
@@ -663,9 +688,13 @@ function render() {
     const thumbs = `<div class="thumbs">${s.pages.map((p, pi) => `<div class="thumb"><canvas data-th="${si}-${pi}"></canvas>
       <div class="tb"><button class="ghost small" data-act="rot" data-s="${si}" data-p="${pi}" aria-label="旋轉">↻</button><button class="ghost small" data-act="rmp" data-s="${si}" data-p="${pi}" aria-label="移除這頁">✕</button></div></div>`).join('')}
       <label class="btn ghost small" for="add-${si}" style="align-self:center">＋ 加頁</label><input id="add-${si}" type="file" accept="image/*" multiple hidden data-add="${si}"></div>`;
+    const others = Object.keys(PROV).filter(p => keyOf(p) && p !== s.runProv);
+    const swSel = `<select id="sw-${si}" style="width:auto">${(others.length ? others : Object.keys(PROV).filter(keyOf)).map(p => `<option value="${p}">${PROV[p].name}</option>`).join('')}</select>`;
     const acts = `<div class="row"><button data-act="grade" data-s="${si}" ${s.status === 'run' ? 'disabled' : ''}>${r ? '重新批改' : '批改'}</button>
-      <button class="ghost" data-act="rm" data-s="${si}">刪除學生</button></div>`;
-    const err = (s.status === 'run' ? `<div class="busybar"><i></i>${esc(s.step || '批改中…')}　已經 <span data-elapsed="${s.id}">${Math.round((Date.now() - (s.started || Date.now())) / 1000)} 秒</span></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
+      <button class="ghost" data-act="rm" data-s="${si}">刪除學生</button>
+      ${s.status !== 'run' && (s.status === 'err' || r) && Object.keys(PROV).some(keyOf) ? `<span class="row" style="gap:6px"><label for="sw-${si}" style="margin:0">換 AI 老師重批</label>${swSel}<button class="ghost small" data-act="swap" data-s="${si}">重批</button></span>` : ''}</div>`;
+    const err = (s.status === 'run' ? `<div class="busybar"><i></i>${esc(s.step || '批改中…')}　已經 <span data-elapsed="${s.id}">${Math.round((Date.now() - (s.started || Date.now())) / 1000)} 秒</span>
+      <div class="row" style="margin-top:8px"><button class="ghost small" data-act="stop" data-s="${si}">停止</button>${others.length ? `<label for="sw-${si}" style="margin:0">改請</label>${swSel}<button class="small" data-act="swaprun" data-s="${si}">換老師批改</button>` : ''}</div></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
     let body = '';
     if (r) {
       body = `<div class="legend"><span><b style="background:${COL.blue}"></b>錯字（圈）／標點（叉）</span><span><b style="background:${COL.green}"></b>佳句</span><span><b style="background:${COL.orange}"></b>用詞建議</span><span><b style="background:${COL.purple}"></b>不確定，請老師確認</span></div>
@@ -701,6 +730,9 @@ $('list').addEventListener('click', async e => {
   if (act === 'rmp') { s.pages.splice(+b.dataset.p, 1); s.result = null; s.status = 'new'; if (!s.pages.length) { students.splice(+b.dataset.s, 1); del(s.id); } else save(s); render(); }
   if (act === 'rm') { students.splice(+b.dataset.s, 1); del(s.id); render(); }
   if (act === 'grade') grade(s);
+  if (act === 'stop') runs[s.id]?.abort('stop');
+  if (act === 'swaprun') { const p = $('sw-' + b.dataset.s)?.value; if (p) runs[s.id]?.abort('swap:' + p); }
+  if (act === 'swap') { const p = $('sw-' + b.dataset.s)?.value; if (p) grade(s, p); }
   if (act === 'regen') regenComment(s);
   if (act === 'tog') { const er = s.result.errors[+b.dataset.e]; er.on = !er.on; save(s); render(); }
   if (act === 'dl') {
