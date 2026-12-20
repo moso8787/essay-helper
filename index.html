@@ -144,7 +144,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <label for="markSize">更正字的大小</label>
         <select id="markSize"><option value="0.8">小</option><option value="1" selected>中</option><option value="1.25">大</option><option value="1.5">特大</option></select>
         <label for="tmo">批改超過多久算太久</label>
-        <select id="tmo"><option value="60">60 秒</option><option value="90">90 秒</option><option value="120" selected>2 分鐘</option><option value="180">3 分鐘</option><option value="0">不限制</option></select>
+        <select id="tmo"><option value="120">2 分鐘</option><option value="180">3 分鐘</option><option value="300" selected>5 分鐘（建議）</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
         <label for="proof">錯字第二輪檢查</label>
@@ -256,6 +256,7 @@ const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
 const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markColor', 'markSize'];
+if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
@@ -699,12 +700,16 @@ function locate(r) {
 }
 
 const runs = {}; // 學生 id → AbortController
-function nextProv(tried) { return ['gemini', 'deepseek', 'groq', 'claude'].find(p => !tried.includes(p) && keyOf(p)); }
+// 太久時換老師的順序：先換 Gemini 另一組金鑰，再換 Claude，最後才是看圖比較不準的 DeepSeek、Groq
+function nextProv(tried) {
+  const cand = [...gemAll().map(x => gemAll().length > 1 ? 'gemini#' + x.n : 'gemini'), 'claude', 'deepseek', 'groq'];
+  return cand.find(c => !tried.includes(c) && keyOf(c.split('#')[0]));
+}
 async function grade(s, vpO, tried = []) {
   if (vpO && vpO.includes('#')) { LS('eh_gemIdx', vpO.split('#')[1]); keyState(); vpO = vpO.split('#')[0]; }
   const vp = vpO || $('vProv').value;
   const vm = vpO && vpO !== $('vProv').value ? PROV[vp].vision : ($('vModel').value.trim() || PROV[vp].vision);
-  tried = [...tried, vp];
+  tried = [...tried, vp === 'gemini' && gemAll().length > 1 ? 'gemini#' + gemKeys()[0].n : vp];
   const ctrl = new AbortController(); runs[s.id] = ctrl;
   const T = +$('tmo').value;
   const timer = T ? setTimeout(() => ctrl.abort('timeout'), T * 1000) : 0;
@@ -750,7 +755,8 @@ async function grade(s, vpO, tried = []) {
     const nx = swap || (e.aborted === 'timeout' && $('autoSw').value === '1' ? nextProv(tried) : null);
     if (nx) {
       delete runs[s.id];
-      toast(swap ? `已停止 ${who}，改請 ${PROV[nx.split('#')[0]].name} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${PROV[nx.split('#')[0]].name} 批改。`, 'warn');
+      const nm = nx.includes('#') ? `Gemini 第 ${nx.split('#')[1]} 組金鑰` : PROV[nx].name;
+      toast(swap ? `已停止 ${who}，改請 ${nm} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${nm} 批改。`, 'warn');
       return grade(s, nx, swap ? [] : tried);
     }
     s.status = 'err';
