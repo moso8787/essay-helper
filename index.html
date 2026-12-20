@@ -147,6 +147,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="tmo"><option value="120">2 分鐘</option><option value="180">3 分鐘</option><option value="300" selected>5 分鐘（建議）</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
+        <label for="markIdiom">照片上標示成語</label>
+        <select id="markIdiom"><option value="1" selected>標示</option><option value="0">不標示（只列在卡片上）</option></select>
         <label for="proof">錯字第二輪檢查</label>
         <select id="proof"><option value="1" selected>開：看圖批完後，再請「寫評語的 AI」逐字校對一次</option><option value="0">關</option></select>
         <label for="extra">老師的額外要求（可留空）</label>
@@ -255,7 +257,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'markColor', 'markSize'];
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
@@ -520,7 +522,7 @@ async function listModels(prov, diag) {
   const ms = prov === 'gemini' ? (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/.test(m.name)).map(m => m.name.replace('models/', '')) : (j.data || []).map(m => m.id);
   return diag ? { ok: true, msg: '' } : ms;
 }
-$('markColor').addEventListener('change', () => render()); $('markSize').addEventListener('change', () => render());
+$('markColor').addEventListener('change', () => render()); $('markSize').addEventListener('change', () => render()); $('markIdiom').addEventListener('change', () => render());
 $('loadModels').addEventListener('click', async () => {
   $('modelHint').textContent = '載入中…';
   const msgs = [];
@@ -567,8 +569,10 @@ const SCHEMA = {
     good_sentences: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['page', 'text', 'why', 'boxes'],
       properties: { page: { type: 'integer' }, text: { type: 'string' }, why: { type: 'string' },
         boxes: { type: 'array', description: '佳句每一行（或一欄）各一個外框', items: BOX } } } },
-    paragraph_starts: { type: 'array', description: '每一段第一行在 grid.lines 的位置（不含題目、姓名那幾行）', items: { type: 'object', additionalProperties: false,
-      required: ['page', 'line'], properties: { page: { type: 'integer' }, line: { type: 'integer', description: '從 0 開始' } } } },
+    paragraph_starts: { type: 'array', description: '每一段（不含題目、姓名）的開頭', items: { type: 'object', additionalProperties: false,
+      required: ['page', 'first_chars', 'indent'], properties: { page: { type: 'integer' },
+        first_chars: { type: 'string', description: '這一段最前面的 4 個字，照學生寫的抄' },
+        indent: { type: 'integer', description: '這一段第一行在第一個字之前空了幾格（仔細數格子）' } } } },
     idioms: { type: 'array', description: '學生用到的成語（四字成語或常見固定成語），用對用錯都列', items: { type: 'object', additionalProperties: false,
       required: ['page', 'text', 'ok', 'meaning'], properties: {
         page: { type: 'integer' }, text: { type: 'string', description: '照學生寫的字抄，和 grid 一致' },
@@ -601,7 +605,7 @@ const SYSTEM = `你是台灣國小資深國語老師，協助批改學生手寫�
 5. 「用詞」只列真的值得改的地方（口語化、搭配不當、語意不清），每篇不超過 4 個。
 6. 佳句挑 1 到 3 句真正寫得好的句子（生動的比喻、成語運用得當、細節描寫、真誠的感受）。佳句跨好幾行時，每一行給一個外框：第一行從句子的第一個字框到該行最後一格，中間的行框整行（從第一格到最後一格），最後一行從該行第一格框到句子最後一個字。
 7. 不確定是否為錯誤（字跡模糊）時，confident 設為 false。
-7.5 成語：把學生用到的每一個成語都列在 idioms（例如「一望無際」「汗流浹背」）。成語寫錯字的，同時也列在 errors。
+7.5 成語：只列真正的成語（有出處或典故、意思不能從字面直接相加的固定四字語，例如「一望無際」「汗流浹背」「迫不及待」）。一般的四字詞組不要列，例如「一年一度」「各式各樣」「開開心心」「大大小小」。成語寫錯字的，同時也列在 errors。
 8. 抄寫時絕對不要自動改正學生的字：形近字、同音字（例如把「瞬間」寫成「順間」、「再接再厲」寫成「再接再勵」）要照學生寫的字形抄，再列為錯字。錯字最常見的就是這類，請逐字檢查每一個詞。grid 要逐格忠實抄寫（包含學生寫錯的字和學生自己的標點，例如斜線），程式會用它來比對文字、定位標註。context 和佳句的 text 必須和 grid 裡的字完全一樣（照學生寫的，不要改正）。
 9. 等第：1 待加強、2 良好、3 優秀，依內容、結構、用詞與錯誤多寡綜合判斷（六年級的一般水準為 2）。`;
 const COORD = {
@@ -636,7 +640,8 @@ function locate(r) {
     const good = med(raw.map((v, i) => Math.abs(v - fit[i]))) < pitch * .3;
     const st = polyfit(L.map(l => vert ? Math.min(l.y1, l.y2) : Math.min(l.x1, l.x2)), 1);
     const en = polyfit(L.map(l => vert ? Math.max(l.y1, l.y2) : Math.max(l.x1, l.x2)), 1);
-    const geo = L.map((l, i) => ({ c: good ? fit[i] : raw[i], s: st[i], e: en[i] }));
+    // 平常用 AI 給的每一行位置；只有明顯偏離其他行的那一行才用擬合值修正
+    const geo = L.map((l, i) => ({ c: good && Math.abs(raw[i] - fit[i]) > pitch * .5 ? fit[i] : raw[i], s: st[i], e: en[i] }));
     const seq = [];
     L.forEach((l, li) => [...l.cells].forEach((ch, ci) => { if (!isBlank(ch)) seq.push({ li, ci, ch: normCh(ch) }); }));
     pages[gp.page] = { N, geo, pitch, seq, rows: L.map(l => [...l.cells]), str: seq.map(q => q.ch).join(''), cell: (Math.abs(med(en) - med(st)) / N) };
@@ -680,22 +685,19 @@ function locate(r) {
     gs.exact = true;
   }
   r.locateInfo = tot ? `${hit}/${tot}` : '';
-  // 段落開頭要空兩格：AI 指出的段首，加上「上一行沒寫滿就換行」的行
+  // 段落開頭要空兩格：用 AI 給的段首文字在逐格抄寫裡找到那一行，AI 數的空格和抄寫的空格都不是 2 才標示
   r.errors = r.errors.filter(e => e.kind !== '空格');
-  const starts = new Set((Array.isArray(r.paragraph_starts) ? r.paragraph_starts : []).map(q => q.page + ':' + q.line));
-  for (const [pg, P] of Object.entries(pages)) {
-    const lead = row => { let k = 0; while (k < row.length && isBlank(row[k])) k++; return k; };
-    const hasText = row => row.some(ch => !isBlank(ch));
-    P.rows.forEach((row, li) => {
-      if (!hasText(row)) return;
-      const n = lead(row), prev = P.rows[li - 1];
-      const heur = prev && hasText(prev) && prev.length - 1 - [...prev].reverse().findIndex(ch => !isBlank(ch)) < P.N - 2 && n < 4;
-      if (!(starts.has(pg + ':' + li) || heur) || n === 2) return;
-      const a = pos(P, li, 0), b = pos(P, li, 1), h = Math.min(P.pitch, P.cell);
-      r.errors.push({ page: +pg, kind: '空格', context: row.join('').replace(/[\s　□]+/g, '').slice(0, 10), wrong: `空 ${n} 格`, fix: '空兩格',
-        note: `段落開頭要空兩格（這裡空了 ${n} 格）`, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, size: h * .9, confident: true, located: true,
-        box: vert ? { x1: a.x - h * .45, x2: a.x + h * .45, y1: a.y - h * .5, y2: b.y + h * .5 } : { x1: a.x - h * .5, x2: b.x + h * .5, y1: a.y - h * .45, y2: a.y + h * .45 } });
-    });
+  for (const ps of (Array.isArray(r.paragraph_starts) ? r.paragraph_starts : [])) {
+    const P = pages[ps.page]; if (!P) continue;
+    const t = norm(ps.first_chars).slice(0, 4); if (t.length < 2) continue;
+    const k = finds(P.str, t).find(k => P.seq[k].ci <= 4);
+    if (k === undefined) continue;
+    const q = P.seq[k], n = q.ci, ai = Number.isInteger(ps.indent) ? ps.indent : n;
+    if (n === 2 || ai === 2) continue;
+    const li = q.li, a = pos(P, li, 0), b = pos(P, li, 1), h = Math.min(P.pitch, P.cell);
+    r.errors.push({ page: ps.page, kind: '空格', context: P.rows[li].join('').replace(/[\s　□]+/g, '').slice(0, 10), wrong: `空 ${n} 格`, fix: '空兩格',
+      note: `段落開頭要空兩格（這裡空了 ${n} 格）`, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, size: h * .9, confident: true, located: true,
+      box: vert ? { x1: a.x - h * .45, x2: a.x + h * .45, y1: a.y - h * .5, y2: b.y + h * .5 } : { x1: a.x - h * .5, x2: b.x + h * .5, y1: a.y - h * .45, y2: a.y + h * .45 } });
   }
 }
 
@@ -886,7 +888,7 @@ function drawPage(canvas, img, r, pi) {
   }
   // 成語：直書畫在左側、橫書畫在上方的雙直線，旁邊寫「成語」
   for (const d of (r.idioms || [])) {
-    if (!d.on || d.page !== pi + 1 || !d.exact) continue;
+    if ($('markIdiom')?.value === '0' || !d.on || d.page !== pi + 1 || !d.exact) continue;
     const col = d.ok === false ? COL.purple : RED, lf = Math.max(14, cs * .45 * BIG);
     d.boxes.forEach((b, bi) => {
       const x1 = Math.min(b.x1, b.x2), x2 = Math.max(b.x1, b.x2), y1 = Math.min(b.y1, b.y2), y2 = Math.max(b.y1, b.y2), gap = Math.max(3, lw * 1.6);
