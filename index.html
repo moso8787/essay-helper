@@ -480,15 +480,23 @@ $('loadModels').addEventListener('click', async () => {
 const BOX = { type: 'object', additionalProperties: false, required: ['x1', 'y1', 'x2', 'y2'], properties: { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' } } };
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['name', 'class_info', 'title', 'writing_direction', 'transcription', 'errors', 'good_sentences', 'text_areas', 'level', 'level_reason', 'comment'],
+  required: ['name', 'class_info', 'title', 'writing_direction', 'transcription', 'grid', 'errors', 'good_sentences', 'level', 'level_reason', 'comment'],
   properties: {
     name: { type: 'string', description: '學生姓名，看不清楚就留空字串' },
     class_info: { type: 'string', description: '例如 6年3班18號' },
     title: { type: 'string' },
     writing_direction: { type: 'string', enum: ['vertical', 'horizontal'], description: '在影像中看起來的文字行走方向：一行一行由上往下排（vertical）或由左往右排（horizontal）' },
     transcription: { type: 'string', description: '學生原文逐字轉寫（保留學生的錯字），分段換行' },
+    grid: { type: 'array', description: '每一頁稿紙的格子：逐行（直書是逐欄）列出每一格的字，用來精準定位', items: { type: 'object', additionalProperties: false,
+      required: ['page', 'cells_per_line', 'lines'], properties: {
+        page: { type: 'integer' },
+        cells_per_line: { type: 'integer', description: '稿紙每一行（直書是每一欄）有幾格' },
+        lines: { type: 'array', description: '依書寫順序（直書由右到左、橫書由上到下）列出寫字區的每一行，空白的行也要列，不可跳過', items: { type: 'object', additionalProperties: false,
+          required: ['cells', 'x1', 'y1', 'x2', 'y2'], properties: {
+            cells: { type: 'string', description: '這一行從第一格到最後一格，每格一個字元；標點佔一格就照學生寫的符號寫（例如學生寫斜線就寫 /）；空格用全形空白「　」，長度要等於 cells_per_line' },
+            x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' } } } } } } },
     errors: { type: 'array', items: { type: 'object', additionalProperties: false,
-      required: ['page', 'kind', 'context', 'wrong', 'fix', 'note', 'x', 'y', 'size', 'confident'],
+      required: ['page', 'kind', 'context', 'wrong', 'fix', 'note', 'x', 'y', 'size', 'line', 'cell', 'confident'],
       properties: {
         page: { type: 'integer', description: '第幾頁，從 1 開始' },
         kind: { type: 'string', enum: ['錯字', '標點', '用詞'] },
@@ -498,13 +506,12 @@ const SCHEMA = {
         x: { type: 'number', description: '錯字（或標點）中心點的 x 座標' },
         y: { type: 'number', description: '中心點的 y 座標' },
         size: { type: 'number', description: '一個字的大約寬度（與 x 同單位）' },
+        line: { type: 'integer', description: '錯誤在該頁 grid.lines 的第幾行（從 0 開始）' },
+        cell: { type: 'integer', description: '錯誤在那一行的第幾格（從 0 開始）' },
         confident: { type: 'boolean', description: '字跡清楚、確定是錯誤時為 true' } } } },
     good_sentences: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['page', 'text', 'why', 'boxes'],
       properties: { page: { type: 'integer' }, text: { type: 'string' }, why: { type: 'string' },
         boxes: { type: 'array', description: '佳句每一行（或一欄）各一個外框', items: BOX } } } },
-    text_areas: { type: 'array', description: '每一頁稿紙上「學生寫字的格子區域」的外框（不含標題列、姓名欄與頁邊），每頁一個',
-      items: { type: 'object', additionalProperties: false, required: ['page', 'x1', 'y1', 'x2', 'y2'],
-        properties: { page: { type: 'integer' }, x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' } } } },
     level: { type: 'integer', enum: [1, 2, 3], description: '1 待加強、2 良好、3 優秀' },
     level_reason: { type: 'string' },
     comment: { type: 'string' }
@@ -533,11 +540,85 @@ const SYSTEM = `你是台灣國小資深國語老師，協助批改學生手寫�
 5. 「用詞」只列真的值得改的地方（口語化、搭配不當、語意不清），每篇不超過 4 個。
 6. 佳句挑 1 到 3 句真正寫得好的句子（生動的比喻、成語運用得當、細節描寫、真誠的感受）。佳句跨好幾行時，每一行給一個外框：第一行從句子的第一個字框到該行最後一格，中間的行框整行（從第一格到最後一格），最後一行從該行第一格框到句子最後一個字。
 7. 不確定是否為錯誤（字跡模糊）時，confident 設為 false。
-8. 等第：1 待加強、2 良好、3 優秀，依內容、結構、用詞與錯誤多寡綜合判斷（六年級的一般水準為 2）。`;
+8. grid 要逐格忠實抄寫（包含學生寫錯的字和學生自己的標點，例如斜線），程式會用它來比對文字、定位標註。context 和佳句的 text 必須和 grid 裡的字完全一樣（照學生寫的，不要改正）。
+9. 等第：1 待加強、2 良好、3 優秀，依內容、結構、用詞與錯誤多寡綜合判斷（六年級的一般水準為 2）。`;
 const COORD = {
-  pixel: '座標：用影像的絕對像素座標（原點在左上角），每頁的寬高已在訊息中提供。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；佳句給每一行（或每一欄）的外框。',
-  norm: '座標：一律用 0 到 1000 的相對座標，影像左上角是 (0,0)、右下角是 (1000,1000)，x 是水平方向、y 是垂直方向。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；size 是一個字的寬度（同樣以寬度的 1000 分之幾表示）；佳句給每一行（或每一欄）的外框。'
+  pixel: '座標：用影像的絕對像素座標（原點在左上角），每頁的寬高已在訊息中提供。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；佳句給每一行（或每一欄）的外框；grid 每一行給該行整條格子的外框（從第一格到最後一格）。',
+  norm: '座標：一律用 0 到 1000 的相對座標，影像左上角是 (0,0)、右下角是 (1000,1000)，x 是水平方向、y 是垂直方向。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；size 是一個字的寬度（同樣以寬度的 1000 分之幾表示）；佳句給每一行（或每一欄）的外框；grid 每一行給該行整條格子的外框（從第一格到最後一格）。'
 };
+
+/* ---------- 用逐格文字比對來定位標註 ---------- */
+// 稿紙每一行等距排列：用最小平方法把各行位置擬合成平滑曲線，修正 AI 個別行的偏差
+function polyfit(v, deg) {
+  const n = v.length, d = Math.min(deg, n - 1) + 1, A = [...Array(d)].map(() => Array(d + 1).fill(0));
+  v.forEach((y, i) => { for (let a = 0; a < d; a++) { for (let b = 0; b < d; b++) A[a][b] += i ** (a + b); A[a][d] += y * i ** a; } });
+  for (let c = 0; c < d; c++) { let m = c; for (let r = c + 1; r < d; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r; [A[c], A[m]] = [A[m], A[c]];
+    if (!A[c][c]) return v.slice(); for (let r = 0; r < d; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k <= d; k++) A[r][k] -= f * A[c][k]; } }
+  const co = A.map((row, c) => row[d] / row[c]);
+  return v.map((_, i) => co.reduce((t, cf, k) => t + cf * i ** k, 0));
+}
+const PUNC = { ',': '，', '.': '。', ';': '；', ':': '：', '!': '！', '?': '？', '/': '／', '(': '（', ')': '）', '、': '、' };
+const normCh = ch => PUNC[ch] || ch;
+const isBlank = ch => /^[\s　□]$/.test(ch);
+function locate(r) {
+  const vert = r.writing_direction !== 'horizontal';
+  const med = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : 0; };
+  const pages = {};
+  for (const gp of (Array.isArray(r.grid) ? r.grid : [])) {
+    const L = (gp.lines || []).filter(l => l && typeof l.cells === 'string');
+    if (L.length < 2) continue;
+    const N = Math.max(gp.cells_per_line | 0, ...L.map(l => [...l.cells].length));
+    const raw = L.map(l => vert ? (l.x1 + l.x2) / 2 : (l.y1 + l.y2) / 2);
+    const fit = polyfit(raw, L.length >= 6 ? 2 : 1);
+    const pitch = med(fit.slice(1).map((v, i) => Math.abs(v - fit[i]))) || 1;
+    const good = med(raw.map((v, i) => Math.abs(v - fit[i]))) < pitch * .3;
+    const st = polyfit(L.map(l => vert ? Math.min(l.y1, l.y2) : Math.min(l.x1, l.x2)), 1);
+    const en = polyfit(L.map(l => vert ? Math.max(l.y1, l.y2) : Math.max(l.x1, l.x2)), 1);
+    const geo = L.map((l, i) => ({ c: good ? fit[i] : raw[i], s: st[i], e: en[i] }));
+    const seq = [];
+    L.forEach((l, li) => [...l.cells].forEach((ch, ci) => { if (!isBlank(ch)) seq.push({ li, ci, ch: normCh(ch) }); }));
+    pages[gp.page] = { N, geo, pitch, seq, str: seq.map(q => q.ch).join(''), cell: (Math.abs(med(en) - med(st)) / N) };
+  }
+  const pos = (P, li, ci) => { const g = P.geo[li], h = (g.e - g.s) / P.N, a = g.s + (ci + .5) * h; return vert ? { x: g.c, y: a } : { x: a, y: g.c }; };
+  const norm = t => [...String(t || '')].filter(ch => !isBlank(ch)).map(normCh).join('');
+  const finds = (str, t) => { const out = []; if (!t) return out; let k = str.indexOf(t); while (k >= 0) { out.push(k); k = str.indexOf(t, k + 1); } return out; };
+  let hit = 0, tot = 0;
+  for (const e of r.errors) {
+    const P = pages[e.page]; if (!P) continue; tot++;
+    const ctx = norm(e.context), w = norm(e.wrong);
+    let cands = [];
+    const off = Math.max(0, ctx.indexOf(w));
+    finds(P.str, ctx).forEach(k => cands.push(k + off));
+    if (!cands.length && w) cands = finds(P.str, w);
+    const hint = (e.line | 0) * P.N + (e.cell | 0);
+    let k = cands.sort((a, b) => Math.abs(P.seq[a].li * P.N + P.seq[a].ci - hint) - Math.abs(P.seq[b].li * P.N + P.seq[b].ci - hint))[0];
+    let q;
+    if (k !== undefined) { const span = Math.max(1, [...w].length); q = P.seq[Math.min(k + ((span - 1) >> 1), P.seq.length - 1)]; hit++; }
+    else if (P.geo[e.line] && e.cell >= 0 && e.cell < P.N) q = { li: e.line, ci: e.cell };
+    if (!q) continue;
+    Object.assign(e, pos(P, q.li, q.ci)); e.size = Math.min(P.pitch, P.cell) * .9; e.located = true;
+  }
+  for (const gs of r.good_sentences) {
+    const P = pages[gs.page]; if (!P) continue; tot++;
+    const t = norm(gs.text); if (!t) continue;
+    let a = P.str.indexOf(t), b = a >= 0 ? a + t.length - 1 : -1;
+    if (a < 0) { // 前後各取幾個字分別比對
+      const n = Math.min(6, Math.floor(t.length / 2)); a = P.str.indexOf(t.slice(0, n));
+      const z = a >= 0 ? P.str.indexOf(t.slice(-n), a) : -1; b = z >= 0 ? z + n - 1 : -1;
+      if (b - a > t.length * 1.5) b = -1;
+    }
+    if (a < 0 || b < a) continue;
+    hit++;
+    const by = new Map();
+    for (let k = a; k <= b; k++) { const q = P.seq[k]; const m = by.get(q.li) || [q.ci, q.ci]; by.set(q.li, [Math.min(m[0], q.ci), Math.max(m[1], q.ci)]); }
+    gs.boxes = [...by.entries()].sort((x, y) => x[0] - y[0]).map(([li, [c0, c1]]) => {
+      const g = P.geo[li], h = (g.e - g.s) / P.N, w = P.pitch * .45, s0 = g.s + c0 * h, s1 = g.s + (c1 + 1) * h;
+      return vert ? { x1: g.c - w, x2: g.c + w, y1: s0, y2: s1 } : { x1: s0, x2: s1, y1: g.c - w, y2: g.c + w };
+    });
+    gs.exact = true;
+  }
+  r.locateInfo = tot ? `${hit}/${tot}` : '';
+}
 
 const runs = {}; // 學生 id → AbortController
 function nextProv(tried) { return ['gemini', 'deepseek', 'groq', 'claude'].find(p => !tried.includes(p) && keyOf(p)); }
@@ -564,9 +645,10 @@ async function grade(s, vpO, tried = []) {
     if (PROV[vp].coord === 'norm') {
       const P = i => s.pages[Math.min(Math.max((i | 0) - 1, 0), s.pages.length - 1)];
       r.errors.forEach(e => { const p = P(e.page); e.x = e.x / 1000 * p.w; e.y = e.y / 1000 * p.h; e.size = (e.size || 30) / 1000 * p.w; });
-      (r.text_areas || []).forEach(a => { const p = P(a.page); a.x1 = a.x1 / 1000 * p.w; a.x2 = a.x2 / 1000 * p.w; a.y1 = a.y1 / 1000 * p.h; a.y2 = a.y2 / 1000 * p.h; });
+      (Array.isArray(r.grid) ? r.grid : []).forEach(gp => { const p = P(gp.page); (gp.lines || []).forEach(a => { a.x1 = a.x1 / 1000 * p.w; a.x2 = a.x2 / 1000 * p.w; a.y1 = a.y1 / 1000 * p.h; a.y2 = a.y2 / 1000 * p.h; }); });
       r.good_sentences.forEach(g => { const p = P(g.page); (g.boxes || []).forEach(b => { b.x1 = b.x1 / 1000 * p.w; b.x2 = b.x2 / 1000 * p.w; b.y1 = b.y1 / 1000 * p.h; b.y2 = b.y2 / 1000 * p.h; }); });
     }
+    try { locate(r); } catch (err) { console.warn('locate', err); }
     r.errors.forEach((e, i) => { e.id = i; e.on = true; e.confident = e.confident !== false; });
     r.good_sentences.forEach(g => { g.on = true; g.boxes = g.boxes || []; });
     r.level = [1, 2, 3].includes(+r.level) ? +r.level : 2; r.teacherLevel = r.level;
@@ -670,7 +752,8 @@ function drawPage(canvas, img, r, pi) {
     gs.boxes.forEach((b, bi) => {
       g.strokeStyle = RED; g.lineWidth = lw; // 每一行都重設成紅色（標字會把筆刷改成白色）
       let x1 = Math.min(b.x1, b.x2), x2 = Math.max(b.x1, b.x2), y1 = Math.min(b.y1, b.y2), y2 = Math.max(b.y1, b.y2);
-      if (vert) { if (bi > 0) y1 = Math.min(y1, topY); if (bi < nb - 1) y2 = Math.max(y2, botY); }
+      if (gs.exact) {}
+      else if (vert) { if (bi > 0) y1 = Math.min(y1, topY); if (bi < nb - 1) y2 = Math.max(y2, botY); }
       else { if (bi > 0) x1 = Math.min(x1, leftX); if (bi < nb - 1) x2 = Math.max(x2, rightX); }
       const amp = cs / 9, per = cs / 2.2;
       g.beginPath();
