@@ -119,6 +119,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="vProv"></select>
         <label for="vModel">模型</label>
         <input id="vModel" type="text" list="vList" autocomplete="off"><datalist id="vList"></datalist>
+        <p class="hint" style="margin:2px 0 0">想抓到更多錯字，可以按下面「從金鑰載入可用模型」，改選名稱有 pro 的模型。比較準，但比較慢、比較貴。</p>
         <label for="cProv">寫評語的 AI 老師</label>
         <select id="cProv"></select>
         <label for="cModel">模型</label>
@@ -145,6 +146,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="tmo"><option value="60">60 秒</option><option value="90">90 秒</option><option value="120" selected>2 分鐘</option><option value="180">3 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
+        <label for="proof">錯字第二輪檢查</label>
+        <select id="proof"><option value="1" selected>開：看圖批完後，再請「寫評語的 AI」逐字校對一次</option><option value="0">關</option></select>
         <label for="extra">老師的額外要求（可留空）</label>
         <input id="extra" type="text" placeholder="例如：特別注意「的、得、地」">
         <label style="display:flex;gap:8px;align-items:center"><input id="slipAI" type="checkbox" checked> 剪貼單上標示 AI 老師名稱</label>
@@ -251,7 +254,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markColor', 'markSize'];
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
@@ -547,7 +550,7 @@ const SYSTEM = `你是台灣國小資深國語老師，協助批改學生手寫�
 6. 佳句挑 1 到 3 句真正寫得好的句子（生動的比喻、成語運用得當、細節描寫、真誠的感受）。佳句跨好幾行時，每一行給一個外框：第一行從句子的第一個字框到該行最後一格，中間的行框整行（從第一格到最後一格），最後一行從該行第一格框到句子最後一個字。
 7. 不確定是否為錯誤（字跡模糊）時，confident 設為 false。
 7.5 成語：把學生用到的每一個成語都列在 idioms（例如「一望無際」「汗流浹背」）。成語寫錯字的，同時也列在 errors。
-8. grid 要逐格忠實抄寫（包含學生寫錯的字和學生自己的標點，例如斜線），程式會用它來比對文字、定位標註。context 和佳句的 text 必須和 grid 裡的字完全一樣（照學生寫的，不要改正）。
+8. 抄寫時絕對不要自動改正學生的字：形近字、同音字（例如把「瞬間」寫成「順間」、「再接再厲」寫成「再接再勵」）要照學生寫的字形抄，再列為錯字。錯字最常見的就是這類，請逐字檢查每一個詞。grid 要逐格忠實抄寫（包含學生寫錯的字和學生自己的標點，例如斜線），程式會用它來比對文字、定位標註。context 和佳句的 text 必須和 grid 裡的字完全一樣（照學生寫的，不要改正）。
 9. 等第：1 待加強、2 良好、3 優秀，依內容、結構、用詞與錯誤多寡綜合判斷（六年級的一般水準為 2）。`;
 const COORD = {
   pixel: '座標：用影像的絕對像素座標（原點在左上角），每頁的寬高已在訊息中提供。照片可能是轉向的，座標一律以收到的影像為準。錯誤給該字中心點；佳句給每一行（或每一欄）的外框；grid 每一行給該行整條格子的外框（從第一格到最後一格）。',
@@ -673,6 +676,10 @@ async function grade(s, vpO, tried = []) {
       r.good_sentences.forEach(g => { const p = P(g.page); (g.boxes || []).forEach(b => { b.x1 = b.x1 / 1000 * p.w; b.x2 = b.x2 / 1000 * p.w; b.y1 = b.y1 / 1000 * p.h; b.y2 = b.y2 / 1000 * p.h; }); });
     }
     r.idioms = Array.isArray(r.idioms) ? r.idioms : [];
+    if ($('proof').value === '1') {
+      const cp = $('cProv').value;
+      if (keyOf(cp)) { s.step = `${PROV[vp].name} 看完了，${PROV[cp].name} 正在逐字校對錯字…`; render(); await proofread(r, cp, ctrl.signal); }
+    }
     try { locate(r); } catch (err) { console.warn('locate', err); }
     r.errors.forEach((e, i) => { e.id = i; e.on = true; e.confident = e.confident !== false; });
     r.good_sentences.forEach(g => { g.on = true; g.boxes = g.boxes || []; });
@@ -699,6 +706,28 @@ async function grade(s, vpO, tried = []) {
   }
   delete runs[s.id];
   save(s); render();
+}
+
+const PSCHEMA = { type: 'object', additionalProperties: false, required: ['errors'], properties: { errors: { type: 'array', items: { type: 'object', additionalProperties: false,
+  required: ['page', 'context', 'wrong', 'fix', 'note'], properties: { page: { type: 'integer' }, context: { type: 'string', description: '錯字所在的原文片段，4 到 10 個字，照原文抄' }, wrong: { type: 'string' }, fix: { type: 'string' }, note: { type: 'string' } } } } } };
+async function proofread(r, cp, signal) {
+  const grids = Array.isArray(r.grid) && r.grid.length ? r.grid : null;
+  const text = grids ? grids.map(gp => `【第 ${gp.page} 頁】\n` + (gp.lines || []).map(l => String(l.cells || '').replace(/[　\s]+/g, '')).filter(Boolean).join('')).join('\n') : r.transcription;
+  if (!text) return;
+  const cm = $('cModel').value.trim() || PROV[cp].text;
+  const have = r.errors.filter(e => e.kind === '錯字').map(e => `${e.wrong}→${e.fix}`).join('、') || '無';
+  try {
+    const out = await callAI(cp, cm, '你是台灣國小國語老師，專門抓學生作文的錯別字。一律使用繁體中文，以教育部國字標準為準。',
+      `下面是學生作文的逐字抄寫（保留學生原本的字，可能有錯字）。請逐詞檢查，找出所有錯別字，特別是同音字、形近字（例如「順間」應為「瞬間」、「在接再勵」應為「再接再厲」、「既使」應為「即使」）。\n只列真正的錯字，不要列標點、不要改寫句子、不要列「的地得」。已經找到的：${have}（不用重複列）。\n用 JSON 回覆，欄位 errors。\n\n${text}`, [], PSCHEMA, signal);
+    let n = 0;
+    for (const e of (out?.errors || [])) {
+      if (!e.wrong || !e.fix || e.wrong === e.fix) continue;
+      if (r.errors.some(x => x.wrong === e.wrong && (x.fix === e.fix || (x.context || '').includes(e.wrong)))) continue;
+      r.errors.push({ page: e.page || 1, kind: '錯字', context: e.context || e.wrong, wrong: e.wrong, fix: e.fix, note: (e.note || '') + '（第二輪校對）', x: NaN, y: NaN, size: 0, line: -1, cell: -1, confident: true });
+      n++;
+    }
+    r.proofInfo = `${aiLabel(cp, cm)} 校對，多找到 ${n} 個`;
+  } catch (e) { if (e.aborted) throw e; r.proofInfo = '第二輪校對失敗：' + friendly(e); }
 }
 
 async function regenComment(s, inner) {
@@ -805,7 +834,7 @@ function drawPage(canvas, img, r, pi) {
   }
   // 錯字、標點、用詞
   for (const e of r.errors) {
-    if (!e.on || e.page !== pi + 1) continue;
+    if (!e.on || e.page !== pi + 1 || !Number.isFinite(e.x) || !Number.isFinite(e.y)) continue;
     const s = e.size || cs, rad = s * .62, fs = Math.max(18, s * .85 * BIG);
     const color = !e.confident ? COL.purple : RED;
     g.strokeStyle = color; g.lineWidth = lw;
@@ -874,7 +903,7 @@ function render() {
       return `<div class="stu mini"><div class="stu-head"><h3 data-act-fold="${si}">${esc(r?.name || '學生 ' + (si + 1))} <span class="hint">${esc(r?.class_info || '')}</span>
         ${r ? `<span class="stars">${stars(r.teacherLevel)}</span>` : ''}</h3>
         <span class="row" style="gap:8px"><span class="status ${st[1]}">${st[0]}</span>${fold}</span></div>
-        ${r ? `<p class="hint" style="margin:4px 0 0">錯誤 ${n} 處・佳句 ${r.good_sentences.filter(g => g.on).length} 句・成語 ${(r.idioms || []).length} 個・批改 ${esc(r.aiVision || '')}・評語 ${esc(r.aiComment || '')}</p>` : ''}${s.error ? `<p class="err-box">${esc(s.error)}</p>` : ''}</div>`;
+        ${r ? `<p class="hint" style="margin:4px 0 0">錯誤 ${n} 處・佳句 ${r.good_sentences.filter(g => g.on).length} 句・成語 ${(r.idioms || []).length} 個・批改 ${esc(r.aiVision || '')}${r.proofInfo ? '（' + esc(r.proofInfo) + '）' : ''}・評語 ${esc(r.aiComment || '')}</p>` : ''}${s.error ? `<p class="err-box">${esc(s.error)}</p>` : ''}</div>`;
     }
     return `<div class="stu">${head.replace(/<span class="status ([^"]*)">(.*?)<\/span><\/div>/, (m, c, t) => `<span class="row" style="gap:8px"><span class="status ${c}">${t}</span>${fold}</span></div>`)}${thumbs}${acts}${err}${body}</div>`;
   }).join('');
