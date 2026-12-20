@@ -422,7 +422,7 @@ async function post(url, headers, body, who, signal) {
   try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal }); }
   catch { if (signal?.aborted) throw abortErr(signal); throw new Error(`連不到 ${who}。可能是網路問題，或這家服務不允許網頁直接呼叫，請改用其他 AI 老師。`); }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || j?.message || r.statusText}`); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || j?.message || r.statusText}`); e.status = r.status; e.who = who; throw e; }
   return j;
 }
 // 統一介面：images 是 [{b64, w, h}]，回傳解析好的 JSON 物件
@@ -446,9 +446,10 @@ async function callAI(prov, model, system, text, images, schema, signal) {
     for (let i = 0; i < ks.length; i++) {
       try { return await geminiOnce(ks[i].k, model, system, text, images, schema, signal, schemaHint); }
       catch (e) {
+        if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰`;
         last = e;
         const quota = e.status === 429 || (e.status === 403 && /quota|limit|exceed/i.test(e.message));
-        if (!quota || i === ks.length - 1) throw e;
+        if (!quota || i === ks.length - 1) { if (quota && ks.length > 1) e.who = 'Gemini 兩組金鑰都'; throw e; }
         LS('eh_gemIdx', String(ks[i + 1].n)); keyState();
         toast(`第 ${ks[i].n} 組 Gemini 金鑰太頻繁或額度用完，自動改用第 ${ks[i + 1].n} 組重試。`, 'warn');
       }
@@ -677,6 +678,7 @@ function locate(r) {
 const runs = {}; // 學生 id → AbortController
 function nextProv(tried) { return ['gemini', 'deepseek', 'groq', 'claude'].find(p => !tried.includes(p) && keyOf(p)); }
 async function grade(s, vpO, tried = []) {
+  if (vpO && vpO.includes('#')) { LS('eh_gemIdx', vpO.split('#')[1]); keyState(); vpO = vpO.split('#')[0]; }
   const vp = vpO || $('vProv').value;
   const vm = vpO && vpO !== $('vProv').value ? PROV[vp].vision : ($('vModel').value.trim() || PROV[vp].vision);
   tried = [...tried, vp];
@@ -724,7 +726,7 @@ async function grade(s, vpO, tried = []) {
     const nx = swap || (e.aborted === 'timeout' && $('autoSw').value === '1' ? nextProv(tried) : null);
     if (nx) {
       delete runs[s.id];
-      toast(swap ? `已停止 ${who}，改請 ${PROV[nx].name} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${PROV[nx].name} 批改。`, 'warn');
+      toast(swap ? `已停止 ${who}，改請 ${PROV[nx.split('#')[0]].name} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${PROV[nx.split('#')[0]].name} 批改。`, 'warn');
       return grade(s, nx, swap ? [] : tried);
     }
     s.status = 'err';
@@ -774,7 +776,7 @@ async function regenComment(s, inner) {
 function friendly(e) {
   const st = e?.status;
   if (st === 401 || st === 403) return '金鑰無效或沒有權限，請到「設定」檢查。（' + (e.message || '') + '）';
-  if (st === 429) return '請求太頻繁或額度不足，稍等一下再試。';
+  if (st === 429) return `${e.who || 'AI 服務'}：請求太頻繁或額度不足${e.who?.startsWith('Gemini') && gemAll().length < 2 ? '。可以在設定加入第二組 Gemini 金鑰，或' : '，可以稍等一下再試，或'}按「換 AI 老師重批」改用別家。`;
   if (st === 404) return '找不到這個模型，請按「從金鑰載入可用模型」重新選擇。';
   if (st >= 500) return 'AI 服務暫時忙碌，請稍後重試。';
   return e?.message || String(e);
@@ -899,8 +901,12 @@ function render() {
     const thumbs = `<div class="thumbs">${s.pages.map((p, pi) => `<div class="thumb"><canvas data-th="${si}-${pi}"></canvas>
       <div class="tb"><button class="ghost small" data-act="rot" data-s="${si}" data-p="${pi}" aria-label="旋轉">↻</button><button class="ghost small" data-act="rmp" data-s="${si}" data-p="${pi}" aria-label="移除這頁">✕</button></div></div>`).join('')}
       <label class="btn ghost small" for="add-${si}" style="align-self:center">＋ 加頁</label><input id="add-${si}" type="file" accept="image/*" multiple hidden data-add="${si}"></div>`;
-    const others = Object.keys(PROV).filter(p => keyOf(p) && p !== s.runProv);
-    const swSel = `<select id="sw-${si}" style="width:auto">${(others.length ? others : Object.keys(PROV).filter(keyOf)).map(p => `<option value="${p}">${PROV[p].name}</option>`).join('')}</select>`;
+    // 有兩組 Gemini 金鑰時，選單分成「Gemini 第一組／第二組」
+    const opts = Object.keys(PROV).filter(keyOf).flatMap(p => p === 'gemini' && gemAll().length > 1 ? gemAll().map(x => ({ v: 'gemini#' + x.n, t: `Gemini 第${'一二'[x.n - 1]}組`, p, n: x.n })) : [{ v: p, t: PROV[p].name, p }]);
+    const running = o => o.p === s.runProv && (!o.n || o.n === gemCur());
+    const others = opts.filter(o => !running(o));
+    // 批改中只列其他老師；批完或失敗時全部都列，可以換同一家的另一組金鑰或稍後再試同一家
+    const swSel = `<select id="sw-${si}" style="width:auto">${(s.status === 'run' && others.length ? others : opts).map(o => `<option value="${o.v}">${o.t}</option>`).join('')}</select>`;
     const acts = `<div class="row"><button data-act="grade" data-s="${si}" ${s.status === 'run' ? 'disabled' : ''}>${r ? '重新批改' : '批改'}</button>
       <button class="ghost" data-act="rm" data-s="${si}">刪除學生</button>
       ${s.status !== 'run' && (s.status === 'err' || r) && Object.keys(PROV).some(keyOf) ? `<span class="row" style="gap:6px"><label for="sw-${si}" style="margin:0">換 AI 老師重批</label>${swSel}<button class="ghost small" data-act="swap" data-s="${si}">重批</button></span>` : ''}</div>`;
