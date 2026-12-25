@@ -98,7 +98,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。</p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25b）</small></p>
 </div></header>
 
 <main>
@@ -144,8 +144,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="markColor"><option value="red" selected>紅色</option><option value="blue">藍色</option><option value="green">綠色</option></select>
         <label for="markSize">更正字的大小</label>
         <select id="markSize"><option value="0.8">小</option><option value="1" selected>中</option><option value="1.25">大</option><option value="1.5">特大</option></select>
-        <label for="tmo">批改超過多久算太久</label>
-        <select id="tmo"><option value="120">2 分鐘</option><option value="180">3 分鐘</option><option value="300" selected>5 分鐘（建議）</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
+        <label for="tmo">AI 多久「完全沒有回應」算卡住</label>
+        <select id="tmo"><option value="60">1 分鐘</option><option value="120" selected>2 分鐘（建議）</option><option value="180">3 分鐘</option><option value="300">5 分鐘</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
         <label for="gThink">Gemini 看圖時的思考量</label>
@@ -261,6 +261,7 @@ const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
 const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'gThink', 'markColor', 'markSize'];
+if (!LS('eh_tmoV3')) { LS('eh_tmo', '120'); LS('eh_tmoV3', '1'); LS('eh_tmoV2', '1'); }
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
@@ -449,13 +450,37 @@ async function post(url, headers, body, who, signal) {
   if (!r.ok) { const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || j?.message || r.statusText}`); e.status = r.status; e.who = who; throw e; }
   return j;
 }
+// Gemini 串流：邊收邊回報進度，回傳和一般呼叫相同的格式
+async function streamPost(url, headers, body, who, signal, onProg) {
+  let r;
+  try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal }); }
+  catch { if (signal?.aborted) throw abortErr(signal); throw new Error(`連不到 ${who}。可能是網路問題。`); }
+  if (!r.ok) { const j = await r.json().catch(() => ({})); const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || r.statusText}`); e.status = r.status; e.who = who; throw e; }
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', txt = '', fin = '', fb = null, n = 0;
+  const eat = line => {
+    if (!line.startsWith('data:')) return; let d; try { d = JSON.parse(line.slice(5)); } catch { return; }
+    const c = d.candidates?.[0]; if (d.promptFeedback) fb = d.promptFeedback;
+    if (c?.finishReason) fin = c.finishReason;
+    for (const p of (c?.content?.parts || [])) if (!p.thought && p.text) txt += p.text;
+  };
+  try {
+    for (;;) {
+      const { done, value } = await rd.read(); if (done) break;
+      n += value.length; buf += dec.decode(value, { stream: true });
+      let k; while ((k = buf.indexOf('\n')) >= 0) { eat(buf.slice(0, k).trim()); buf = buf.slice(k + 1); }
+      onProg?.(txt.length, n);
+    }
+  } catch (e) { if (signal?.aborted) throw abortErr(signal); throw new Error(`${who} 傳到一半斷線了，請重試。`); }
+  eat(buf.trim());
+  return { candidates: txt || fin ? [{ content: txt ? { parts: [{ text: txt }] } : null, finishReason: fin }] : [], promptFeedback: fb };
+}
 // 統一介面：images 是 [{b64, w, h}]，回傳解析好的 JSON 物件
 // 格式錯誤時自動再試一次
 async function callAI(...a) {
   try { return await callAI1(...a); }
   catch (e) { if (!e.parse || a[6]?.aborted) throw e; toast(`${PROV[a[0]].name} 回傳的格式不對，自動再試一次…`, 'info'); return await callAI1(...a); }
 }
-async function callAI1(prov, model, system, text, images, schema, signal) {
+async function callAI1(prov, model, system, text, images, schema, signal, onProg) {
   const who = PROV[prov].name;
   const schemaHint = `\n\n只輸出一個 JSON 物件（不要其他文字），格式符合這個 JSON Schema：\n${JSON.stringify(schema)}`;
   if (prov === 'claude') {
@@ -473,7 +498,7 @@ async function callAI1(prov, model, system, text, images, schema, signal) {
     needKey('gemini');
     const ks = gemKeys(); let last, waited = false;
     for (let i = 0; i < ks.length; i++) {
-      try { return await geminiOnce(ks[i].k, model, system, text, images, schema, signal, schemaHint); }
+      try { return await geminiOnce(ks[i].k, model, system, text, images, schema, signal, schemaHint, onProg); }
       catch (e) {
         if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰`;
         last = e;
@@ -493,13 +518,14 @@ async function callAI1(prov, model, system, text, images, schema, signal) {
   }
   return callOther(prov, model, system, text, images, schema, signal, schemaHint);
 }
-async function geminiOnce(key, model, system, text, images, schema, signal, schemaHint) {
+async function geminiOnce(key, model, system, text, images, schema, signal, schemaHint, onProg) {
   const who = 'Gemini';
   {
     const parts = [];
     images.forEach((im, i) => { parts.push({ text: `第 ${i + 1} 頁` }); parts.push({ inline_data: { mime_type: 'image/jpeg', data: im.b64 } }); });
     parts.push({ text });
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
+    const post = (u, h, b, w, sg) => streamPost(u, h, b, w, sg, onProg);
     const base = { system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }] };
     let j;
     // 思考量：預設「低」，看圖抄寫不需要長時間推理，可以快很多；模型不支援這個設定時自動拿掉
@@ -730,10 +756,15 @@ async function grade(s, vpO, tried = []) {
   const ctrl = new AbortController(); runs[s.id] = ctrl;
   const T = +$('tmo').value;
   // 太久時：有 Gemini 另一組（或 Claude）就換；沒有的話繼續等，不會改給 DeepSeek 看圖
-  const timer = T ? setTimeout(() => {
-    if ($('autoSw').value === '1' && !nextProv(tried)) { s.step = `${PROV[vp].name} 已超過 ${T} 秒，沒有其他看圖的老師可換，繼續等它看完…（也可以按「停止」）`; render(); return; }
+  // 「卡住」的判斷：連續 T 秒完全沒有收到任何資料才算，還在傳資料就一直等
+  let waitOn = false;
+  const timer = T ? setInterval(() => {
+    if (waitOn || Date.now() - (s.lastAct || s.started) < T * 1000) return;
+    if ($('autoSw').value === '1' && (tried.length > 3 || !nextProv(tried))) { waitOn = true; s.step = `${PROV[vp].name} 已經 ${T} 秒沒有回應，沒有其他看圖的老師可換，繼續等它…（也可以按「停止」）`; render(); return; }
     ctrl.abort('timeout');
-  }, T * 1000) : 0;
+  }, 2000) : 0;
+  s.lastAct = 0; s.recv = 0;
+  const onProg = (chars, bytes) => { s.lastAct = Date.now(); s.recv = chars; const el = document.querySelector(`[data-recv="${s.id}"]`); if (el) el.textContent = chars ? `已收到 ${chars} 字` : '已開始回應'; };
   s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
@@ -743,10 +774,10 @@ async function grade(s, vpO, tried = []) {
     }));
     const topic = $('topic').value.trim(), extra = $('extra').value.trim();
     const text = `請批改這位學生的作文（共 ${s.pages.length} 頁，依順序）。` + (topic ? `題目：${topic}。` : '') + (extra ? `老師的額外要求：${extra}。` : '') + '\n' + COORD[PROV[vp].coord] + '\n' + tonePrompt(0);
-    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘${T ? `，超過 ${T} 秒會${$('autoSw').value === '1' ? '自動換老師' : '停下來'}` : ''}）`; render();
-    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal).catch(e => { e.step = '看圖批改'; throw e; });
+    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘，還在傳資料就會一直等${T ? `；連續 ${T} 秒沒有回應才${$('autoSw').value === '1' ? '換老師' : '停下來'}` : ''}）`; render();
+    const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal, onProg).catch(e => { e.step = '看圖批改'; throw e; });
     if (r._repaired) toast(`${PROV[vp].name} 回傳的資料不完整（可能太長被截斷），已盡量讀出能用的部分，結果可能有缺漏，必要時請重批。`, 'warn', 9000);
-    clearTimeout(timer);
+    clearInterval(timer);
     r.errors = Array.isArray(r.errors) ? r.errors : []; r.good_sentences = Array.isArray(r.good_sentences) ? r.good_sentences : [];
     if (PROV[vp].coord === 'norm') {
       const P = i => s.pages[Math.min(Math.max((i | 0) - 1, 0), s.pages.length - 1)];
@@ -770,18 +801,18 @@ async function grade(s, vpO, tried = []) {
     if (cp !== vp || cm !== vm) { s.status = 'run'; s.step = `批改完成，${PROV[cp].name} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
     toast(`${r.name || '學生'} 批改完成（${aiLabel(vp, vm)}）`, 'ok');
   } catch (e) {
-    clearTimeout(timer);
+    clearInterval(timer);
     const who = PROV[vp].name;
     const swap = typeof e.aborted === 'string' && e.aborted.startsWith('swap:') ? e.aborted.slice(5) : null;
     const nx = swap || (e.aborted === 'timeout' && $('autoSw').value === '1' ? nextProv(tried) : null);
     if (nx) {
       delete runs[s.id];
       const nm = nx.includes('#') ? `Gemini 第 ${nx.split('#')[1]} 組金鑰` : PROV[nx].name;
-      toast(swap ? `已停止 ${who}，改請 ${nm} 批改。` : `${who} 超過 ${T} 秒還沒批完，自動改請 ${nm} 批改。`, 'warn');
+      toast(swap ? `已停止 ${who}，改請 ${nm} 批改。` : `${who} 連續 ${T} 秒沒有回應，自動改請 ${nm} 批改。`, 'warn');
       return grade(s, nx, swap ? [] : tried);
     }
     s.status = 'err';
-    s.error = e.aborted === 'timeout' ? `${who} 超過 ${T} 秒還沒批完，已停止。可以按下面「換 AI 老師重批」改用別家，或稍後再試。` : e.aborted ? `已停止 ${who} 的批改。` : friendly(e);
+    s.error = e.aborted === 'timeout' ? `${who} 連續 ${T} 秒沒有回應，已停止。可以按下面「換 AI 老師重批」改用別家，或稍後再試。` : e.aborted ? `已停止 ${who} 的批改。` : friendly(e);
     toast(s.error, e.aborted === 'stop' ? 'info' : 'err');
   }
   delete runs[s.id];
@@ -962,7 +993,7 @@ function render() {
     const acts = `<div class="row"><button data-act="grade" data-s="${si}" ${s.status === 'run' ? 'disabled' : ''}>${r ? '重新批改' : '批改'}</button>
       <button class="ghost" data-act="rm" data-s="${si}">刪除學生</button>
       ${s.status !== 'run' && (s.status === 'err' || r) && Object.keys(PROV).some(keyOf) ? `<span class="row" style="gap:6px"><label for="sw-${si}" style="margin:0">換 AI 老師重批</label>${swSel}<button class="ghost small" data-act="swap" data-s="${si}">重批</button></span>` : ''}</div>`;
-    const err = (s.status === 'run' ? `<div class="busybar"><i></i>${esc(s.step || '批改中…')}　已經 <span data-elapsed="${s.id}">${Math.round((Date.now() - (s.started || Date.now())) / 1000)} 秒</span>
+    const err = (s.status === 'run' ? `<div class="busybar"><i></i>${esc(s.step || '批改中…')}　已經 <span data-elapsed="${s.id}">${Math.round((Date.now() - (s.started || Date.now())) / 1000)} 秒</span>　<span data-recv="${s.id}">${s.recv ? `已收到 ${s.recv} 字` : ''}</span>
       <div class="row" style="margin-top:8px"><button class="ghost small" data-act="stop" data-s="${si}">停止</button>${others.length ? `<label for="sw-${si}" style="margin:0">改請</label>${swSel}<button class="small" data-act="swaprun" data-s="${si}">換老師批改</button>` : ''}</div></div>` : '') + (s.error ? `<p class="err-box">${esc(s.error)}</p>` : '');
     let body = '';
     if (r) {
