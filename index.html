@@ -148,6 +148,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="tmo"><option value="120">2 分鐘</option><option value="180">3 分鐘</option><option value="300" selected>5 分鐘（建議）</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
+        <label for="gThink">Gemini 看圖時的思考量</label>
+        <select id="gThink"><option value="low" selected>低（快很多，建議）</option><option value="high">高（比較慢，複雜的字跡可以試試）</option><option value="auto">交給 Gemini 決定（最慢）</option></select>
         <label for="markIdiom">照片上標示成語</label>
         <select id="markIdiom"><option value="1" selected>標示</option><option value="0">不標示（只列在卡片上）</option></select>
         <label for="proof">錯字第二輪檢查</label>
@@ -258,7 +260,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'gThink', 'markColor', 'markSize'];
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
 { const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
@@ -469,16 +471,22 @@ async function callAI1(prov, model, system, text, images, schema, signal) {
   }
   if (prov === 'gemini') {
     needKey('gemini');
-    const ks = gemKeys(); let last;
+    const ks = gemKeys(); let last, waited = false;
     for (let i = 0; i < ks.length; i++) {
       try { return await geminiOnce(ks[i].k, model, system, text, images, schema, signal, schemaHint); }
       catch (e) {
         if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰`;
         last = e;
         const quota = e.status === 429 || (e.status === 403 && /quota|limit|exceed/i.test(e.message));
-        if (!quota || i === ks.length - 1) { if (quota && ks.length > 1) e.who = `Gemini ${ks.length} 組金鑰都`; throw e; }
+        const busy = e.status >= 500;
+        if (!quota && !busy) throw e;
+        if (i === ks.length - 1) {
+          // 最後一組也忙碌：等 5 秒再試一次
+          if (busy && !waited) { waited = true; toast(`Gemini 暫時忙碌，5 秒後自動再試一次…`, 'info'); await new Promise(r => setTimeout(r, 5000)); if (signal?.aborted) throw abortErr(signal); i--; continue; }
+          if (ks.length > 1) e.who = `Gemini ${ks.length} 組金鑰都`; throw e;
+        }
         LS('eh_gemIdx', String(ks[i + 1].n)); keyState();
-        toast(`第 ${ks[i].n} 組 Gemini 金鑰太頻繁或額度用完，自動改用第 ${ks[i + 1].n} 組重試。`, 'warn');
+        toast(`第 ${ks[i].n} 組 Gemini 金鑰${busy ? '暫時忙碌' : '太頻繁或額度用完'}，自動改用第 ${ks[i + 1].n} 組重試。`, 'warn');
       }
     }
     throw last;
@@ -494,7 +502,11 @@ async function geminiOnce(key, model, system, text, images, schema, signal, sche
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
     const base = { system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }] };
     let j;
-    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 32768 } }, who, signal); }
+    // 思考量：預設「低」，看圖抄寫不需要長時間推理，可以快很多；模型不支援這個設定時自動拿掉
+    const think = $('gThink')?.value || 'low', tc = think === 'auto' ? {} : { thinkingConfig: { thinkingLevel: think } };
+    try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 32768, ...tc } }, who, signal); }
+    catch (e) { if (e.status !== 400) throw e; j = null; }
+    if (!j) try { j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', responseJsonSchema: schema, maxOutputTokens: 32768 } }, who, signal); }
     catch (e) { if (e.status !== 400) throw e; parts[parts.length - 1] = { text: text + schemaHint }; j = await post(url, { 'x-goog-api-key': key }, { ...base, generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 } }, who, signal); }
     const c = j.candidates?.[0];
     if (!c?.content) throw new Error(`Gemini 沒有回覆（${c?.finishReason || j.promptFeedback?.blockReason || '原因不明'}）。`);
@@ -711,6 +723,7 @@ function nextProv(tried) {
 }
 async function grade(s, vpO, tried = []) {
   if (vpO && vpO.includes('#')) { LS('eh_gemIdx', vpO.split('#')[1]); keyState(); vpO = vpO.split('#')[0]; }
+  else if (!tried.length && LS('eh_key_gemini3') && gemCur() !== 3) { LS('eh_gemIdx', '3'); keyState(); } // 每次都先用第三組（付費額度）
   const vp = vpO || $('vProv').value;
   const vm = vpO && vpO !== $('vProv').value ? PROV[vp].vision : ($('vModel').value.trim() || PROV[vp].vision);
   tried = [...tried, vp === 'gemini' && gemAll().length > 1 ? 'gemini#' + gemKeys()[0].n : vp];
