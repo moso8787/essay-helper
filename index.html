@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;800&family=Noto+Serif+TC:wght@500&display=swap" rel="stylesheet">
 <style>
+[hidden]{display:none!important}
 :root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--ink:#1b1d22;--mute:#5d6270;--line:#dde1e7;--blue:#1f5fd6;--green:#0a9a52;--orange:#e07800;--red:#d23b3b}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans TC",system-ui,sans-serif}
@@ -98,7 +99,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25e）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25f）</small></p>
 </div></header>
 
 <main>
@@ -179,7 +180,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
   </div>
   <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
   <div id="qBox" class="hint" style="margin:6px 0" hidden></div>
-  <div class="row"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button></div>
+  <div class="row"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button><button class="ghost small" id="exportBk">匯出備份</button><label class="btn ghost small" for="importBk" style="margin:0">匯入備份</label><input id="importBk" type="file" accept=".json,application/json" hidden></div>
 </section>
 
 <section id="printPanel" hidden>
@@ -1015,11 +1016,29 @@ function drawPage(canvas, img, r, pi) {
 
 /* ---------- 畫面 ---------- */
 const stars = n => '★'.repeat(n) + '☆'.repeat(3 - n);
+// 舊版或批到一半的資料可能缺欄位：補齊成安全的預設值，避免整個清單顯示不出來
+function fixStudent(st) {
+  if (!st || typeof st !== 'object') return null;
+  st.pages = Array.isArray(st.pages) ? st.pages.filter(p => p && p.src) : [];
+  if (!['new', 'run', 'done', 'err'].includes(st.status)) st.status = st.result ? 'done' : 'new';
+  const r = st.result;
+  if (r && typeof r === 'object') {
+    for (const k of ['errors', 'good_sentences', 'idioms']) r[k] = Array.isArray(r[k]) ? r[k].filter(x => x && typeof x === 'object') : [];
+    r.good_sentences.forEach(g => { g.boxes = Array.isArray(g.boxes) ? g.boxes : []; g.text = String(g.text ?? ''); g.why = String(g.why ?? ''); if (g.on === undefined) g.on = true; });
+    r.idioms.forEach(g => { g.boxes = Array.isArray(g.boxes) ? g.boxes : []; g.text = String(g.text ?? ''); });
+    r.errors.forEach((e, i) => { if (e.id === undefined) e.id = i; if (e.on === undefined) e.on = true; for (const k of ['kind', 'context', 'wrong', 'fix', 'note']) e[k] = String(e[k] ?? ''); });
+    for (const k of ['comment', 'name', 'class_info', 'title', 'transcription', 'level_reason', 'aiVision', 'aiComment']) r[k] = String(r[k] ?? '');
+    r.level = [1, 2, 3].includes(+r.level) ? +r.level : 2; r.teacherLevel = [1, 2, 3].includes(+r.teacherLevel) ? +r.teacherLevel : r.level;
+  } else st.result = null;
+  if (st.status === 'done' && !st.result) st.status = 'new';
+  return st;
+}
 function render() {
+  students = students.map(fixStudent).filter(Boolean);
   if (!$('printPanel').hidden) renderPrintPanel();
   const L = $('list');
   if (!students.length) { L.innerHTML = '<section><p class="hint">還沒有學生。按「拍照新增一位學生」，或「從相簿或檔案匯入照片」一次匯入整班的作文。</p></section>'; return; }
-  L.innerHTML = students.map((s, si) => {
+  L.innerHTML = students.map((s, si) => { try {
     const r = s.result;
     const st = { new: ['待批改', ''], run: ['批改中', 'run'], done: ['完成', 'done'], err: ['發生錯誤', 'err'] }[s.status];
     const head = `<div class="stu-head"><h3>${esc(r?.name || '學生 ' + (si + 1))} <span class="hint">${esc(r?.class_info || '')}</span></h3>
@@ -1066,13 +1085,14 @@ function render() {
         ${r ? `<p class="hint" style="margin:4px 0 0">錯誤 ${n} 處・佳句 ${r.good_sentences.filter(g => g.on).length} 句・成語 ${(r.idioms || []).length} 個・批改 ${esc(r.aiVision || '')}${r.proofInfo ? '（' + esc(r.proofInfo) + '）' : ''}・評語 ${esc(r.aiComment || '')}</p>` : ''}${s.error ? `<p class="err-box">${esc(s.error)}</p>` : ''}</div>`;
     }
     return `<div class="stu">${head.replace(/<span class="status ([^"]*)">(.*?)<\/span><\/div>/, (m, c, t) => `<span class="row" style="gap:8px"><span class="status ${c}">${t}</span>${fold}</span></div>`)}${thumbs}${acts}${err}${body}</div>`;
+  } catch (err) { console.error(err); return `<div class="stu"><h3>學生 ${si + 1}</h3><p class="err-box">這位學生的資料有問題，暫時顯示不出來（${esc(err.message)}）。資料沒有刪掉，可以按「匯出備份」保存，或按「重新批改」。</p><button data-act="grade" data-s="${si}">重新批改</button></div>`; }
   }).join('');
   // 縮圖與標註圖
   students.forEach((s, si) => s.pages.forEach(async (p, pi) => {
     const th = L.querySelector(`[data-th="${si}-${pi}"]`);
-    if (th) { const c = await renderPage(p, 400, 99999); th.width = c.width; th.height = c.height; th.getContext('2d').drawImage(c, 0, 0); }
+    if (th) try { const c = await renderPage(p, 400, 99999); th.width = c.width; th.height = c.height; th.getContext('2d').drawImage(c, 0, 0); } catch (err) { console.error(err); }
     const pg = L.querySelector(`[data-pg="${si}-${pi}"]`);
-    if (pg && p.img) drawPage(pg, await loadImg(p.img), s.result, pi);
+    try { if (pg && p.img) drawPage(pg, await loadImg(p.img), s.result, pi); } catch (err) { console.error(err); }
   }));
 }
 
@@ -1191,6 +1211,22 @@ $('pNone').addEventListener('click', () => { pSel = new Set(); renderPrintPanel(
 $('closePrint').addEventListener('click', () => { $('printPanel').hidden = true; });
 $('doPrint').addEventListener('click', () => { if (!buildPrint()) return toast('請至少選一位學生。', 'warn'); window.print(); });
 window.addEventListener('beforeprint', buildPrint);
+
+/* ---------- 備份 ---------- */
+$('exportBk').addEventListener('click', () => {
+  const data = JSON.stringify({ app: 'essay-helper', at: new Date().toISOString(), students: students.map(strip) });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  a.download = `作文批改備份_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`已匯出 ${students.length} 位學生的備份檔（含照片與批改結果）。`, 'ok');
+});
+$('importBk').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const j = JSON.parse(await f.text()); const list = (Array.isArray(j) ? j : j.students || []).map(fixStudent).filter(Boolean);
+    let n = 0; for (const st of list) { if (!st.id) st.id = newId(); const i = students.findIndex(x => x.id === st.id); if (i >= 0) students[i] = st; else students.push(st); save(st); n++; }
+    render(); toast(`已匯入 ${n} 位學生。`, 'ok');
+  } catch (err) { toast('這個檔案不是正確的備份檔：' + err.message, 'err'); }
+});
 
 /* ---------- 啟動 ---------- */
 await dbReady;
