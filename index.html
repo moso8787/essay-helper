@@ -98,7 +98,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25d）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25e）</small></p>
 </div></header>
 
 <main>
@@ -506,6 +506,7 @@ async function callAI1(prov, model, system, text, images, schema, signal, onProg
     for (let i = 0; i < ks.length; i++) {
       // 第三組看圖時用自己的模型（例如 Pro），第一、二組用一般設定的模型
       const m = ks[i].n === 3 && images.length && $('g3Model')?.value.trim() ? $('g3Model').value.trim() : model;
+      onProg?.(0, 0, { label: `Gemini ${ks.length > 1 ? '第' + '一二三'[ks[i].n - 1] + '組' : ''}（${m}）` });
       try { const out = await geminiOnce(ks[i].k, m, system, text, images, schema, signal, schemaHint, onProg); out._model = m; out._group = ks[i].n; return out; }
       catch (e) {
         if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰（${m}）`;
@@ -775,7 +776,9 @@ async function grade(s, vpO, tried = []) {
     ctrl.abort('timeout');
   }, 2000) : 0;
   s.lastAct = 0; s.recv = 0;
-  const onProg = (chars, bytes) => { s.lastAct = Date.now(); s.recv = chars; const el = document.querySelector(`[data-recv="${s.id}"]`); if (el) el.textContent = chars ? `已收到 ${chars} 字` : '已開始回應'; };
+  const onProg = (chars, bytes, info) => {
+    if (info) { s.runLabel = info.label; s.step = s.step.replace(/^已送出 (\d+) 頁照片，.*? 正在看作文/, `已送出 $1 頁照片，${info.label} 正在看作文`); s.recv = 0; render(); return; }
+    s.lastAct = Date.now(); s.recv = chars; const el = document.querySelector(`[data-recv="${s.id}"]`); if (el) el.textContent = chars ? `已收到 ${chars} 字` : '已開始回應'; };
   s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vp === 'gemini' && LS('eh_key_gemini3') && gemCur() === 3 && $('g3Model').value.trim() ? $('g3Model').value.trim() : vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
@@ -785,7 +788,7 @@ async function grade(s, vpO, tried = []) {
     }));
     const topic = $('topic').value.trim(), extra = $('extra').value.trim();
     const text = `請批改這位學生的作文（共 ${s.pages.length} 頁，依順序）。` + (topic ? `題目：${topic}。` : '') + (extra ? `老師的額外要求：${extra}。` : '') + '\n' + COORD[PROV[vp].coord] + '\n' + tonePrompt(0);
-    s.step = `已送出 ${s.pages.length} 頁照片，${PROV[vp].name} 正在看作文…（通常 20 秒到 2 分鐘，還在傳資料就會一直等${T ? `；連續 ${T} 秒沒有回應才${$('autoSw').value === '1' ? '換老師' : '停下來'}` : ''}）`; render();
+    s.step = `已送出 ${s.pages.length} 頁照片，${s.runLabel} 正在看作文…（通常 20 秒到 2 分鐘，還在傳資料就會一直等${T ? `；連續 ${T} 秒沒有回應才${$('autoSw').value === '1' ? '換老師' : '停下來'}` : ''}）`; render();
     const r = await callAI(vp, vm, SYSTEM, text, s.pages.map(p => ({ b64: p.img.split(',')[1], w: p.w, h: p.h })), SCHEMA, ctrl.signal, onProg).catch(e => { e.step = '看圖批改'; throw e; });
     if (r._repaired) toast(`${PROV[vp].name} 回傳的資料不完整（可能太長被截斷），已盡量讀出能用的部分，結果可能有缺漏，必要時請重批。`, 'warn', 9000);
     clearInterval(timer);
@@ -799,7 +802,7 @@ async function grade(s, vpO, tried = []) {
     r.idioms = Array.isArray(r.idioms) ? r.idioms : [];
     if ($('proof').value === '1') {
       const cp = $('cProv').value;
-      if (keyOf(cp)) { s.step = `${PROV[vp].name} 看完了，${PROV[cp].name} 正在逐字校對錯字…`; render(); await proofread(r, cp, ctrl.signal); }
+      if (keyOf(cp)) { const pm = $('cModel').value.trim() || PROV[cp].text; s.runLabel = aiLabel(cp, pm); s.step = `${PROV[vp].name} 看完了，${aiLabel(cp, pm)} 正在逐字校對錯字…`; render(); await proofread(r, cp, ctrl.signal); }
     }
     try { locate(r); } catch (err) { console.warn('locate', err); }
     r.errors.forEach((e, i) => { e.id = i; e.on = true; e.confident = e.confident !== false; });
@@ -809,7 +812,7 @@ async function grade(s, vpO, tried = []) {
     r.aiVision = aiLabel(vp, r._model || vm) + (r._group && gemAll().length > 1 ? `・第 ${r._group} 組金鑰` : ''); r.aiComment = aiLabel(vp, vm);
     s.result = r; s.status = 'done';
     const cp = $('cProv').value, cm = $('cModel').value.trim() || PROV[cp].text;
-    if (cp !== vp || cm !== vm) { s.status = 'run'; s.step = `批改完成，${PROV[cp].name} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
+    if (cp !== vp || cm !== vm) { s.status = 'run'; s.runLabel = aiLabel(cp, cm); s.step = `批改完成，${aiLabel(cp, cm)} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
     toast(`${r.name || '學生'} 批改完成（${aiLabel(vp, vm)}）`, 'ok');
   } catch (e) {
     clearInterval(timer);
@@ -1018,7 +1021,7 @@ function render() {
   if (!students.length) { L.innerHTML = '<section><p class="hint">還沒有學生。按「拍照新增一位學生」，或「從相簿或檔案匯入照片」一次匯入整班的作文。</p></section>'; return; }
   L.innerHTML = students.map((s, si) => {
     const r = s.result;
-    const st = { new: ['待批改', ''], run: ['批改中…（約 1–2 分鐘）', 'run'], done: ['完成', 'done'], err: ['發生錯誤', 'err'] }[s.status];
+    const st = { new: ['待批改', ''], run: ['批改中', 'run'], done: ['完成', 'done'], err: ['發生錯誤', 'err'] }[s.status];
     const head = `<div class="stu-head"><h3>${esc(r?.name || '學生 ' + (si + 1))} <span class="hint">${esc(r?.class_info || '')}</span></h3>
       <span class="status ${st[1]}">${st[0]}${s.status === 'run' && s.runLabel ? '：' + esc(s.runLabel) : ''}</span></div>
       ${r ? `<p class="ai">AI 老師　批改：<b>${esc(r.aiVision || '')}</b>　評語：<b>${esc(r.aiComment || '')}</b></p>` : ''}`;
