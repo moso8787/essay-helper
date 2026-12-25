@@ -98,7 +98,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25c）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25d）</small></p>
 </div></header>
 
 <main>
@@ -152,6 +152,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <input id="g3Model" type="text" list="vList" autocomplete="off" value="gemini-3.1-pro-preview">
         <label for="gThink">Gemini 看圖時的思考量</label>
         <select id="gThink"><option value="low" selected>低（快很多，建議）</option><option value="high">高（比較慢，複雜的字跡可以試試）</option><option value="auto">交給 Gemini 決定（最慢）</option></select>
+        <label for="autoNext">在卡片上按「批改」後</label>
+        <select id="autoNext"><option value="1" selected>批完自動接著批下一位</option><option value="0">只批這一位</option></select>
         <label for="markIdiom">照片上標示成語</label>
         <select id="markIdiom"><option value="1" selected>標示</option><option value="0">不標示（只列在卡片上）</option></select>
         <label for="proof">錯字第二輪檢查</label>
@@ -172,9 +174,11 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
     <label class="btn ghost" for="newFiles" style="margin:0">從相簿或檔案匯入照片</label>
     <input id="newFiles" type="file" accept="image/*" multiple hidden>
     <button id="runAll">全部批改</button>
+    <button class="ghost" id="stopQ" hidden>停止連續批改</button>
     <button class="ghost" id="printBtn">列印評語剪貼單</button>
   </div>
   <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
+  <div id="qBox" class="hint" style="margin:6px 0" hidden></div>
   <div class="row"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button></div>
 </section>
 
@@ -262,7 +266,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'gThink', 'g3Model', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'autoNext', 'gThink', 'g3Model', 'markColor', 'markSize'];
 if (!LS('eh_tmoV3')) { LS('eh_tmo', '120'); LS('eh_tmoV3', '1'); LS('eh_tmoV2', '1'); }
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
@@ -872,18 +876,48 @@ function friendly0(e) {
   return e?.message || String(e);
 }
 
-$('runAll').addEventListener('click', async () => {
-  const todo = students.filter(s => s.status !== 'done' && s.status !== 'run');
+/* ---------- 連續批改：可以放著不管，失敗的會隔一段時間再試 ---------- */
+const Q = { on: false, stop: false, cur: null };
+const hopeless = st => /金鑰無效|沒有權限|找不到這個模型|請先在「設定」|拒絕處理/.test(st.error || '');
+const qBox = (html, show = true) => { $('qBox').innerHTML = html; $('qBox').hidden = !show; };
+const sleepQ = async (sec, label) => { for (let t = sec; t > 0 && !Q.stop; t--) { qBox(`${label}：${t} 秒後自動重試失敗的學生…（可以按「停止連續批改」）`); await new Promise(r => setTimeout(r, 1000)); } };
+async function runQueue(fromId) {
+  if (Q.on) return toast('連續批改已經在進行中，會自動輪到每一位。', 'info');
   if (!students.length) return toast('還沒有學生。請先拍照或匯入照片，並按「加入批改清單」。', 'warn');
-  if (!todo.length) return toast('全部都已經批改完成了。要重來請按各卡片的「重新批改」。', 'info');
   try { needKey($('vProv').value); } catch (e) { return toast(e.message, 'err'); }
-  $('runAll').disabled = true;
-  let i = 0;
-  for (const s of todo) { i++; $('runAll').textContent = `批改中 ${i}/${todo.length}…`; await grade(s); }
-  $('runAll').disabled = false; $('runAll').textContent = '全部批改';
-  const bad = todo.filter(s => s.status === 'err').length;
-  toast(bad ? `完成 ${todo.length - bad} 位，${bad} 位失敗（看卡片上的紅字說明）。` : `全部 ${todo.length} 位都批改完成！`, bad ? 'err' : 'ok', 8000);
-});
+  const start = Math.max(0, fromId ? students.findIndex(x => x.id === fromId) : 0);
+  const order = students.slice(start);
+  if (!order.some(x => x.status !== 'done')) return toast('全部都已經批改完成了。要重來請按各卡片的「重新批改」。', 'info');
+  Q.on = true; Q.stop = false; LS('eh_queueOn', '1');
+  $('runAll').disabled = true; $('stopQ').hidden = false;
+  // 盡量讓螢幕不要睡著
+  let wake = null; const getWake = async () => { try { if (document.visibilityState === 'visible') wake = await navigator.wakeLock?.request('screen'); } catch {} };
+  const onVis = () => { if (Q.on && document.visibilityState === 'visible') getWake(); };
+  document.addEventListener('visibilitychange', onVis); await getWake();
+  const waits = [0, 60, 180]; // 第 1 輪立刻、第 2 輪等 1 分鐘、第 3 輪等 3 分鐘
+  for (let round = 0; round < waits.length && !Q.stop; round++) {
+    const todo = order.filter(x => students.includes(x) && x.status !== 'done' && x.status !== 'run' && !(round && hopeless(x)));
+    if (!todo.length) break;
+    if (round) await sleepQ(waits[round], `第 ${round} 輪有 ${todo.length} 位沒批成功`);
+    let i = 0;
+    for (const x of todo) {
+      if (Q.stop) break;
+      i++; Q.cur = x; $('runAll').textContent = `批改中 ${i}/${todo.length}${round ? `（第 ${round + 1} 輪重試）` : ''}…`;
+      qBox(`連續批改中：第 ${round + 1} 輪，${i}/${todo.length}（${esc(x.result?.name || x.name || '學生')}）。批完一位就會存檔，可以放著不管。`);
+      await grade(x);
+    }
+  }
+  Q.on = false; Q.cur = null; LS('eh_queueOn', null);
+  document.removeEventListener('visibilitychange', onVis); try { await wake?.release(); } catch {}
+  $('runAll').disabled = false; $('runAll').textContent = '全部批改'; $('stopQ').hidden = true;
+  const ok = order.filter(x => x.status === 'done').length, bad = order.filter(x => students.includes(x) && x.status !== 'done');
+  const when = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+  qBox(`<b>連續批改${Q.stop ? '已停止' : '結束'}（${when}）：</b>成功 ${ok} 位${bad.length ? `，沒批成功 ${bad.length} 位：` + bad.map(x => `<br>・${esc(x.result?.name || x.name || '學生')}：${esc(x.error || '尚未批改')}`).join('') : '。'}`);
+  toast(bad.length ? `連續批改結束：成功 ${ok} 位，${bad.length} 位沒批成功（原因列在上方）。` : `連續批改結束：${ok} 位全部完成！`, bad.length ? 'warn' : 'ok', 8000);
+}
+$('runAll').addEventListener('click', () => runQueue());
+$('stopQ').addEventListener('click', () => { Q.stop = true; if (Q.cur) runs[Q.cur.id]?.abort('stop'); qBox('正在停止連續批改…'); });
+if (LS('eh_queueOn')) { LS('eh_queueOn', null); setTimeout(() => qBox('上次的連續批改沒有跑完（頁面被重新整理或關閉）。已批好的都有存起來，按「全部批改」就會從還沒批的繼續。'), 500); }
 setInterval(() => document.querySelectorAll('[data-elapsed]').forEach(el => { const s = students.find(x => x.id === el.dataset.elapsed); if (s?.started) el.textContent = Math.round((Date.now() - s.started) / 1000) + ' 秒'; }), 1000);
 
 /* ---------- 在照片上畫標註 ---------- */
@@ -1045,7 +1079,7 @@ $('list').addEventListener('click', async e => {
   if (act === 'rot') { const p = s.pages[+b.dataset.p]; p.rot = (p.rot + 90) % 360; if (s.result) { s.result = null; s.status = 'new'; } save(s); render(); }
   if (act === 'rmp') { s.pages.splice(+b.dataset.p, 1); s.result = null; s.status = 'new'; if (!s.pages.length) { students.splice(+b.dataset.s, 1); del(s.id); } else save(s); render(); }
   if (act === 'rm') { students.splice(+b.dataset.s, 1); del(s.id); render(); }
-  if (act === 'grade') grade(s);
+  if (act === 'grade') { if (!s.result && $('autoNext').value === '1' && !Q.on) runQueue(s.id); else grade(s); }
   if (act === 'fold') { s.collapsed = !s.collapsed; save(s); render(); }
   if (act === 'stop') runs[s.id]?.abort('stop');
   if (act === 'swaprun') { const p = $('sw-' + b.dataset.s)?.value; if (p) runs[s.id]?.abort('swap:' + p); }
