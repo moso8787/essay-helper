@@ -109,6 +109,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
       <div>
         <label for="key_gemini">Gemini 金鑰</label><input id="key_gemini" type="password" autocomplete="off" placeholder="AIza...">
         <label for="key_gemini2">Gemini 第二組金鑰（選填，第一組太頻繁或額度用完時自動切換）</label><input id="key_gemini2" type="password" autocomplete="off" placeholder="AIza...">
+        <label for="key_gemini3">Gemini 第三組金鑰（選填，例如有額度的付費版；存了之後會優先使用這組）</label><input id="key_gemini3" type="password" autocomplete="off" placeholder="AIza...">
         <label for="key_groq">Groq 金鑰</label><input id="key_groq" type="password" autocomplete="off" placeholder="gsk_...">
         <label for="key_deepseek">DeepSeek 金鑰</label><input id="key_deepseek" type="password" autocomplete="off" placeholder="sk-...">
         <label for="key_claude">Claude 金鑰（選填）</label><input id="key_claude" type="password" autocomplete="off" placeholder="sk-ant-...">
@@ -268,18 +269,18 @@ $('cProv').addEventListener('change', () => { $('cModel').value = PROV[$('cProv'
 const showRanges = () => { $('toneV').textContent = TONES[$('tone').value]; $('lenV').textContent = $('len').value; };
 $('tone').addEventListener('input', showRanges); $('len').addEventListener('input', showRanges); showRanges();
 // Gemini 可以有兩組金鑰：gemKeys() 依「目前使用的組」排在前面
-const gemAll = () => [LS('eh_key_gemini'), LS('eh_key_gemini2')].map((k, i) => ({ k, n: i + 1 })).filter(x => x.k);
+const gemAll = () => [LS('eh_key_gemini'), LS('eh_key_gemini2'), LS('eh_key_gemini3')].map((k, i) => ({ k, n: i + 1 })).filter(x => x.k);
 const gemCur = () => +(LS('eh_gemIdx') || 1);
 const gemKeys = () => { const a = gemAll(); return [...a.filter(x => x.n === gemCur()), ...a.filter(x => x.n !== gemCur())]; };
 const keyOf = p => p === 'gemini' ? (gemKeys()[0]?.k || null) : LS('eh_key_' + p);
 const keyState = () => {
-  const have = Object.keys(PROV).filter(keyOf).map(p => p === 'gemini' && gemAll().length > 1 ? `Gemini（2 組，目前用第 ${gemKeys()[0].n} 組）` : PROV[p].name);
+  const have = Object.keys(PROV).filter(keyOf).map(p => p === 'gemini' && gemAll().length > 1 ? `Gemini（${gemAll().length} 組，目前用第 ${gemKeys()[0].n} 組）` : PROV[p].name);
   $('keyState').innerHTML = esc(have.length ? '已儲存：' + have.join('、') : '尚未設定任何金鑰') + (gemAll().length > 1 ? ' <button class="ghost small" id="gemSwap">換另一組 Gemini 金鑰</button>' : '');
   if (!have.length) $('setDet').open = true;
 };
-$('keyState').addEventListener('click', e => { if (e.target.id !== 'gemSwap') return; const a = gemAll(); LS('eh_gemIdx', String(a.find(x => x.n !== gemCur())?.n || 1)); keyState(); toast(`改用第 ${gemCur()} 組 Gemini 金鑰。`, 'info'); });
-$('saveKey').addEventListener('click', () => { for (const p of [...Object.keys(PROV), 'gemini2']) { const el = $('key_' + p), k = el.value.trim(); if (k) { LS('eh_key_' + p, k); el.value = ''; } } keyState(); });
-$('clearKey').addEventListener('click', () => { for (const p of [...Object.keys(PROV), 'gemini2']) LS('eh_key_' + p, null); LS('eh_gemIdx', null); keyState(); });
+$('keyState').addEventListener('click', e => { if (e.target.id !== 'gemSwap') return; const a = gemAll(); const i = a.findIndex(x => x.n === gemCur()); LS('eh_gemIdx', String(a[(i + 1) % a.length].n)); keyState(); toast(`改用第 ${gemCur()} 組 Gemini 金鑰。`, 'info'); });
+$('saveKey').addEventListener('click', () => { for (const p of [...Object.keys(PROV), 'gemini2', 'gemini3']) { const el = $('key_' + p), k = el.value.trim(); if (k) { LS('eh_key_' + p, k); el.value = ''; if (p === 'gemini3') { LS('eh_gemIdx', '3'); toast('已存第三組 Gemini 金鑰，之後會優先使用這組。', 'ok'); } } } keyState(); });
+$('clearKey').addEventListener('click', () => { for (const p of [...Object.keys(PROV), 'gemini2', 'gemini3']) LS('eh_key_' + p, null); LS('eh_gemIdx', null); keyState(); });
 keyState();
 $('testKey').addEventListener('click', async () => {
   const ps = Object.keys(PROV).filter(p => p !== 'claude' && keyOf(p));
@@ -475,7 +476,7 @@ async function callAI1(prov, model, system, text, images, schema, signal) {
         if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰`;
         last = e;
         const quota = e.status === 429 || (e.status === 403 && /quota|limit|exceed/i.test(e.message));
-        if (!quota || i === ks.length - 1) { if (quota && ks.length > 1) e.who = 'Gemini 兩組金鑰都'; throw e; }
+        if (!quota || i === ks.length - 1) { if (quota && ks.length > 1) e.who = `Gemini ${ks.length} 組金鑰都`; throw e; }
         LS('eh_gemIdx', String(ks[i + 1].n)); keyState();
         toast(`第 ${ks[i].n} 組 Gemini 金鑰太頻繁或額度用完，自動改用第 ${ks[i + 1].n} 組重試。`, 'warn');
       }
@@ -940,7 +941,7 @@ function render() {
       <div class="tb"><button class="ghost small" data-act="rot" data-s="${si}" data-p="${pi}" aria-label="旋轉">↻</button><button class="ghost small" data-act="rmp" data-s="${si}" data-p="${pi}" aria-label="移除這頁">✕</button></div></div>`).join('')}
       <label class="btn ghost small" for="add-${si}" style="align-self:center">＋ 加頁</label><input id="add-${si}" type="file" accept="image/*" multiple hidden data-add="${si}"></div>`;
     // 有兩組 Gemini 金鑰時，選單分成「Gemini 第一組／第二組」
-    const opts = Object.keys(PROV).filter(keyOf).flatMap(p => p === 'gemini' && gemAll().length > 1 ? gemAll().map(x => ({ v: 'gemini#' + x.n, t: `Gemini 第${'一二'[x.n - 1]}組`, p, n: x.n })) : [{ v: p, t: PROV[p].name, p }]);
+    const opts = Object.keys(PROV).filter(keyOf).flatMap(p => p === 'gemini' && gemAll().length > 1 ? gemAll().map(x => ({ v: 'gemini#' + x.n, t: `Gemini 第${'一二三'[x.n - 1]}組`, p, n: x.n })) : [{ v: p, t: PROV[p].name, p }]);
     const running = o => o.p === s.runProv && (!o.n || o.n === gemCur());
     const others = opts.filter(o => !running(o));
     // 批改中只列其他老師；批完或失敗時全部都列，可以換同一家的另一組金鑰或稍後再試同一家
