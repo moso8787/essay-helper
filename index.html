@@ -98,7 +98,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25b）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25c）</small></p>
 </div></header>
 
 <main>
@@ -148,6 +148,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="tmo"><option value="60">1 分鐘</option><option value="120" selected>2 分鐘（建議）</option><option value="180">3 分鐘</option><option value="300">5 分鐘</option><option value="480">8 分鐘</option><option value="600">10 分鐘</option><option value="0">不限制</option></select>
         <label for="autoSw">太久時</label>
         <select id="autoSw"><option value="1" selected>自動換下一位有金鑰的 AI 老師</option><option value="0">停下來，讓我自己選</option></select>
+        <label for="g3Model">Gemini 第三組看圖用的模型（第一、二組用上面設定的模型）</label>
+        <input id="g3Model" type="text" list="vList" autocomplete="off" value="gemini-3.1-pro-preview">
         <label for="gThink">Gemini 看圖時的思考量</label>
         <select id="gThink"><option value="low" selected>低（快很多，建議）</option><option value="high">高（比較慢，複雜的字跡可以試試）</option><option value="auto">交給 Gemini 決定（最慢）</option></select>
         <label for="markIdiom">照片上標示成語</label>
@@ -260,7 +262,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'gThink', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'gThink', 'g3Model', 'markColor', 'markSize'];
 if (!LS('eh_tmoV3')) { LS('eh_tmo', '120'); LS('eh_tmoV3', '1'); LS('eh_tmoV2', '1'); }
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
@@ -439,7 +441,7 @@ function parseJSON(txt, who = 'AI', cutOff = false) {
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
   if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch {} }
   if (a >= 0) { const r = repairJSON(t.slice(a)); if (r) { r._repaired = true; return r; } }
-  const e = new Error(`${who} 回傳的資料${cutOff ? '太長被截斷' : '格式不對'}，沒辦法讀取。`); e.parse = true; throw e;
+  const e = new Error(`原因：${cutOff ? '內容被截斷' : '回傳格式錯誤'}。${who} 回傳的資料${cutOff ? '太長被截斷' : '格式不對'}，沒辦法讀取。`); e.parse = true; throw e;
 }
 const abortErr = sig => { const e = new Error(sig?.reason === 'timeout' ? '等太久了' : '已停止'); e.aborted = sig?.reason || 'stop'; return e; };
 async function post(url, headers, body, who, signal) {
@@ -454,7 +456,7 @@ async function post(url, headers, body, who, signal) {
 async function streamPost(url, headers, body, who, signal, onProg) {
   let r;
   try { r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal }); }
-  catch { if (signal?.aborted) throw abortErr(signal); throw new Error(`連不到 ${who}。可能是網路問題。`); }
+  catch { if (signal?.aborted) throw abortErr(signal); throw new Error(`原因：網路中斷。連不到 ${who}，請檢查網路。`); }
   if (!r.ok) { const j = await r.json().catch(() => ({})); const e = new Error(`${who} 回應錯誤（${r.status}）：${j?.error?.message || r.statusText}`); e.status = r.status; e.who = who; throw e; }
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', txt = '', fin = '', fb = null, n = 0;
   const eat = line => {
@@ -470,7 +472,7 @@ async function streamPost(url, headers, body, who, signal, onProg) {
       let k; while ((k = buf.indexOf('\n')) >= 0) { eat(buf.slice(0, k).trim()); buf = buf.slice(k + 1); }
       onProg?.(txt.length, n);
     }
-  } catch (e) { if (signal?.aborted) throw abortErr(signal); throw new Error(`${who} 傳到一半斷線了，請重試。`); }
+  } catch (e) { if (signal?.aborted) throw abortErr(signal); throw new Error(`原因：網路中斷。${who} 傳到一半斷線了，請檢查網路後重試。`); }
   eat(buf.trim());
   return { candidates: txt || fin ? [{ content: txt ? { parts: [{ text: txt }] } : null, finishReason: fin }] : [], promptFeedback: fb };
 }
@@ -498,13 +500,18 @@ async function callAI1(prov, model, system, text, images, schema, signal, onProg
     needKey('gemini');
     const ks = gemKeys(); let last, waited = false;
     for (let i = 0; i < ks.length; i++) {
-      try { return await geminiOnce(ks[i].k, model, system, text, images, schema, signal, schemaHint, onProg); }
+      // 第三組看圖時用自己的模型（例如 Pro），第一、二組用一般設定的模型
+      const m = ks[i].n === 3 && images.length && $('g3Model')?.value.trim() ? $('g3Model').value.trim() : model;
+      try { const out = await geminiOnce(ks[i].k, m, system, text, images, schema, signal, schemaHint, onProg); out._model = m; out._group = ks[i].n; return out; }
       catch (e) {
-        if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰`;
+        if (ks.length > 1 && e.who) e.who = `Gemini 第 ${ks[i].n} 組金鑰（${m}）`;
         last = e;
         const quota = e.status === 429 || (e.status === 403 && /quota|limit|exceed/i.test(e.message));
         const busy = e.status >= 500;
-        if (!quota && !busy) throw e;
+        // 第三組換了模型，沒有權限或找不到模型時也改用其他組
+        const noModel = m !== model && (e.status === 404 || e.status === 403 || e.status === 400);
+        if (!quota && !busy && !noModel) throw e;
+        if (noModel && i < ks.length - 1) { LS('eh_gemIdx', String(ks[i + 1].n)); keyState(); toast(`第 ${ks[i].n} 組金鑰不能用 ${m}（${e.status === 404 ? '找不到這個模型' : e.status === 403 ? '沒有權限' : '請求被拒絕'}），改用第 ${ks[i + 1].n} 組的 ${model}。`, 'warn', 9000); continue; }
         if (i === ks.length - 1) {
           // 最後一組也忙碌：等 5 秒再試一次
           if (busy && !waited) { waited = true; toast(`Gemini 暫時忙碌，5 秒後自動再試一次…`, 'info'); await new Promise(r => setTimeout(r, 5000)); if (signal?.aborted) throw abortErr(signal); i--; continue; }
@@ -765,7 +772,7 @@ async function grade(s, vpO, tried = []) {
   }, 2000) : 0;
   s.lastAct = 0; s.recv = 0;
   const onProg = (chars, bytes) => { s.lastAct = Date.now(); s.recv = chars; const el = document.querySelector(`[data-recv="${s.id}"]`); if (el) el.textContent = chars ? `已收到 ${chars} 字` : '已開始回應'; };
-  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
+  s.status = 'run'; s.error = ''; s.runLabel = aiLabel(vp, vp === 'gemini' && LS('eh_key_gemini3') && gemCur() === 3 && $('g3Model').value.trim() ? $('g3Model').value.trim() : vm); s.runProv = vp; s.started = Date.now(); s.step = '準備照片…'; render();
   try {
     needKey(vp);
     s.pages = await Promise.all(s.pages.map(async p => {
@@ -795,7 +802,7 @@ async function grade(s, vpO, tried = []) {
     r.good_sentences.forEach(g => { g.on = true; g.boxes = g.boxes || []; });
     r.idioms = (Array.isArray(r.idioms) ? r.idioms : []).map(d => ({ ...d, on: true, boxes: d.boxes || [] }));
     r.level = [1, 2, 3].includes(+r.level) ? +r.level : 2; r.teacherLevel = r.level;
-    r.aiVision = aiLabel(vp, vm) + (vp === 'gemini' && gemAll().length > 1 ? `・第 ${gemKeys()[0].n} 組金鑰` : ''); r.aiComment = aiLabel(vp, vm);
+    r.aiVision = aiLabel(vp, r._model || vm) + (r._group && gemAll().length > 1 ? `・第 ${r._group} 組金鑰` : ''); r.aiComment = aiLabel(vp, vm);
     s.result = r; s.status = 'done';
     const cp = $('cProv').value, cm = $('cModel').value.trim() || PROV[cp].text;
     if (cp !== vp || cm !== vm) { s.status = 'run'; s.step = `批改完成，${PROV[cp].name} 正在寫評語…`; render(); await regenComment(s, true); s.status = 'done'; }
@@ -859,9 +866,9 @@ function friendly(e) { const m = friendly0(e); return e?.step ? `【${e.step}】
 function friendly0(e) {
   const st = e?.status;
   if (st === 401 || st === 403) return `${e.who || ''}金鑰無效或沒有權限，請到「設定」檢查。（` + (e.message || '') + '）';
-  if (st === 429) return `${e.who || 'AI 服務'}：請求太頻繁或額度不足${e.who?.startsWith('Gemini') && gemAll().length < 2 ? '。可以在設定加入第二組 Gemini 金鑰，或' : '，可以稍等一下再試，或'}按「換 AI 老師重批」改用別家。`;
+  if (st === 429) return `原因：額度不足或太頻繁（代碼 429）。${e.who || 'AI 服務'}：請求太頻繁或額度不足${e.who?.startsWith('Gemini') && gemAll().length < 2 ? '。可以在設定加入第二組 Gemini 金鑰，或' : '，可以稍等一下再試，或'}按「換 AI 老師重批」改用別家。`;
   if (st === 404) return `${e.who || ''}找不到這個模型，請按「從金鑰載入可用模型」重新選擇。`;
-  if (st >= 500) return `${e.who || 'AI 服務'}暫時忙碌，請稍後重試或換 AI 老師。`;
+  if (st >= 500) return `原因：Google 伺服器忙碌（代碼 ${st}）。${e.who || 'AI 服務'}暫時忙碌，請稍後重試或換 AI 老師。`;
   return e?.message || String(e);
 }
 
