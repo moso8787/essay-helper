@@ -83,17 +83,21 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
   header,main{display:none!important}
   #printArea{display:block}
 }
-.sheet{display:flex;flex-direction:row-reverse;flex-wrap:wrap;align-content:flex-start}
+/* 一個 .sheet 就是一張紙，只放一排，整排在紙張上下置中 */
+.sheet{display:flex;flex-direction:row-reverse;align-items:center;overflow:hidden;break-after:page;break-inside:avoid}
+.sheet:last-child{break-after:auto}
+.sheet .slip{flex:none}
+#measure{position:absolute;left:-9999px;top:0;visibility:hidden;display:flex;width:max-content}
 .pstu{display:flex;flex-wrap:wrap;gap:6px 14px}
 .pstu label{display:flex;gap:6px;align-items:center;margin:0;color:var(--ink);font-size:15px;min-height:36px}
 .pstu input{width:20px;height:20px}
 .prevWrap{overflow:auto;background:#e9ecf1;border-radius:8px;padding:12px;margin-top:8px}
-#preview{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15);margin:0 auto;zoom:.5;position:relative}
-#preview .pg{position:absolute;inset:0;border:2px dashed #c33;pointer-events:none}
+#preview{margin:0 auto;zoom:.5}
+#preview .sheet{background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.15);outline:2px dashed #c33;margin-bottom:24px}
+#preview .sheet:last-child{margin-bottom:0}
 .slip{writing-mode:vertical-rl;text-orientation:mixed;border:1px dashed #888;padding:5mm 4mm;font-family:"Noto Serif TC","Noto Sans TC",serif;line-height:1.7;break-inside:avoid;overflow:hidden}
 .slip .nm{display:block;font-family:"Noto Sans TC",sans-serif;font-weight:800;margin-left:3mm}
 .slip .st{color:#666;font-size:.8em}
-.slip .ai-s{display:block;margin-right:2mm;font-size:.7em;color:#777;font-family:"Noto Sans TC",sans-serif}
 .tcy{text-combine-upright:all}
 .warnTxt{font-size:14px;color:#a33a00;font-weight:600}
 </style>
@@ -101,7 +105,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-27c）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-27d）</small></p>
 </div></header>
 
 <main>
@@ -169,7 +173,6 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
         <select id="proof"><option value="1" selected>開：看圖批完後，再請「寫評語的 AI」逐字校對一次</option><option value="0">關</option></select>
         <label for="extra">老師的額外要求（可留空）</label>
         <input id="extra" type="text" placeholder="例如：特別注意「的、得、地」">
-        <label style="display:flex;gap:8px;align-items:center"><input id="slipAI" type="checkbox" checked> 剪貼單上標示 AI 老師名稱</label>
       </div>
     </div>
     <p class="hint">等第會影響評語語氣：★ 先肯定優點再給一個具體建議；★★ 肯定亮點加一個小建議；★★★ 以讚美為主。整體正向程度再往上或往下調整。</p>
@@ -248,6 +251,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 </div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="printArea"></div>
+<div id="measure" aria-hidden="true"></div>
 
 <script type="module">
 {
@@ -280,7 +284,6 @@ const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len'
 if (!LS('eh_tmoV3')) { LS('eh_tmo', '120'); LS('eh_tmoV3', '1'); LS('eh_tmoV2', '1'); }
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
-{ const v = LS('eh_slipAI'); if (v != null) $('slipAI').checked = v === '1'; $('slipAI').addEventListener('change', () => LS('eh_slipAI', $('slipAI').checked ? '1' : '0')); }
 const fillModel = (pid, mid, kind) => { if (!$(mid).value) $(mid).value = PROV[$(pid).value][kind]; };
 fillModel('vProv', 'vModel', 'vision'); fillModel('cProv', 'cModel', 'text');
 $('vProv').addEventListener('change', () => { $('vModel').value = PROV[$('vProv').value].vision; LS('eh_vModel', $('vModel').value); $('vList').innerHTML = ''; });
@@ -1016,13 +1019,6 @@ function drawPage(canvas, img, r, pi) {
     if (e.kind === '空格' && e.box) { if (vert) label(fix, e.box.x2 + lw, e.box.y1 + fs * .6, color, fs, true); else label(fix, e.box.x1, e.box.y1 - fs * .7, color, fs); }
     else if (vert) label(fix, e.x + rad + lw, e.y, color, fs, true); else label(fix, e.x - fs / 2, e.y - rad - fs * .7, color, fs);
   }
-  // 標示是哪一位 AI 老師批改的
-  if (r.aiVision) {
-    const fs = Math.max(14, canvas.width / 70), t = 'AI 老師：' + r.aiVision + ' 批改';
-    g.font = `700 ${fs}px "Noto Sans TC", sans-serif`; const w = g.measureText(t).width;
-    g.fillStyle = 'rgba(18,58,138,.88)'; g.fillRect(canvas.width - w - fs * 1.4, canvas.height - fs * 2, w + fs, fs * 1.6);
-    g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(t, canvas.width - w - fs * .9, canvas.height - fs * 1.2);
-  }
 }
 
 /* ---------- 畫面 ---------- */
@@ -1217,27 +1213,45 @@ let pSel = null; // 要印的學生 id；null 代表全部
 const pickable = () => students.filter(s => s.result);
 const chosen = () => pickable().filter(s => !pSel || pSel.has(s.id));
 function pageMM() { let [w, h] = $('paper').value.split('x').map(Number); if ($('orient').value === 'landscape') [w, h] = [h, w]; return [w, h]; }
-function sheetHTML(list) {
-  const H = +$('slipH').value, F = +$('slipF').value, W = +$('slipW').value, G = +$('slipGap').value;
-  return `<div class="sheet" style="gap:${G}mm">${list.map(s => `<div class="slip" style="height:${H}cm;font-size:${F}pt;${W ? `width:${W}cm;` : ''}">
-    <span class="nm">${tcy(s.result.name || '')}　<span class="st">${stars(s.result.teacherLevel)}</span></span>${tcy(s.result.comment)}${$('slipAI').checked && s.result.aiComment ? `<span class="ai-s">（AI 老師：${esc((s.result.aiComment || '').replace(/（.*$/, ''))}）</span>` : ''}</div>`).join('')}</div>`;
+// 列印時四周留 10 公釐；高度再少 1 公釐，避免瀏覽器四捨五入後多跑出一張空白頁
+function pageBox() { const [w, h] = pageMM(); return { w: w - 20, h: h - 21 }; }
+function slipHTML(s) {
+  const F = +$('slipF').value, W = +$('slipW').value, em = F * 25.4 / 72;
+  // 剪貼單不能比紙張高，不然會被切掉
+  const H = Math.min(+$('slipH').value * 10, pageBox().h);
+  // 一直行放得下幾個整字就用幾個字的高度，剩下的空白平均分給上下，評語才會置中
+  const pad = (H - .6 - Math.floor((H - 10.6) / em) * em) / 2 - .02;
+  return `<div class="slip" style="height:${H}mm;font-size:${F}pt;padding:${pad.toFixed(2)}mm 4mm;${W ? `min-width:${W}cm;` : ''}">
+    <span class="nm">${tcy(s.result.name || '')}　<span class="st">${stars(s.result.teacherLevel)}</span></span>${tcy(s.result.comment)}</div>`;
+}
+// 先量每張剪貼單的寬度，一張紙放滿一排就換下一張，不會有第二排
+function sheetPages(list) {
+  const box = pageBox(), G = +$('slipGap').value, slips = list.map(slipHTML), m = $('measure');
+  m.innerHTML = slips.join('');
+  const mm = [...m.children].map(el => el.getBoundingClientRect().width * 25.4 / 96); m.innerHTML = '';
+  const pages = []; let used = 0;
+  slips.forEach((x, i) => {
+    if (!pages.length || used + G + mm[i] > box.w - .5) { pages.push([x]); used = mm[i]; }
+    else { pages.at(-1).push(x); used += G + mm[i]; }
+  });
+  return pages.map(p => `<div class="sheet" style="width:${box.w}mm;height:${box.h}mm;gap:${G}mm">${p.join('')}</div>`);
 }
 function renderPrintPanel() {
   const ps = pickable();
   $('pStu').innerHTML = ps.length ? ps.map(s => `<label><input type="checkbox" data-pid="${s.id}" ${!pSel || pSel.has(s.id) ? 'checked' : ''}> ${esc(s.result.name || '未命名')} <span class="stars">${stars(s.result.teacherLevel)}</span></label>`).join('') : '<p class="hint">還沒有批改完成的學生。</p>';
   const [w, h] = pageMM(), list = chosen();
   $('pageStyle').textContent = `@page{size:${w}mm ${h}mm;margin:10mm}`;
-  $('preview').style.width = (w - 20) + 'mm'; $('preview').style.minHeight = (h - 20) + 'mm';
-  $('preview').innerHTML = sheetHTML(list) + `<div class="pg" style="height:${h - 20}mm"></div>`;
-  $('pInfo').textContent = `已選 ${list.length} 位。下方是預覽（縮小一半），紅色虛線是一張紙的範圍，超出的部分會印在下一張。`;
+  const pages = sheetPages(list);
+  $('preview').style.width = (w - 20) + 'mm'; $('preview').innerHTML = pages.join('');
+  $('pInfo').textContent = `已選 ${list.length} 位，會印成 ${pages.length} 張，每張只有一排。下方是預覽（縮小一半），每個紅色虛線框是一張紙。`;
   $('doPrint').disabled = !list.length;
 }
-function buildPrint() { const list = chosen(); $('printArea').innerHTML = sheetHTML(list); const [w, h] = pageMM(); $('pageStyle').textContent = `@page{size:${w}mm ${h}mm;margin:10mm}`; return list.length; }
+function buildPrint() { const list = chosen(); $('printArea').innerHTML = sheetPages(list).join(''); const [w, h] = pageMM(); $('pageStyle').textContent = `@page{size:${w}mm ${h}mm;margin:10mm}`; return list.length; }
 $('printBtn').addEventListener('click', () => {
   if (!pickable().length) return toast('還沒有批改完成的學生，無法列印。', 'warn');
   $('printPanel').hidden = false; renderPrintPanel(); $('printPanel').scrollIntoView({ behavior: 'smooth' });
 });
-for (const id of ['paper', 'orient', 'slipH', 'slipW', 'slipF', 'slipGap', 'slipAI']) $(id).addEventListener('change', renderPrintPanel);
+for (const id of ['paper', 'orient', 'slipH', 'slipW', 'slipF', 'slipGap']) $(id).addEventListener('change', renderPrintPanel);
 $('pStu').addEventListener('change', e => {
   const id = e.target.dataset.pid; if (!id) return;
   if (!pSel) pSel = new Set(pickable().map(s => s.id));
