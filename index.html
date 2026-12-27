@@ -94,15 +94,22 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 .slip .st{color:#666;font-size:.8em}
 .slip .ai-s{display:block;margin-right:2mm;font-size:.7em;color:#777;font-family:"Noto Sans TC",sans-serif}
 .tcy{text-combine-upright:all}
+.warnTxt{font-size:14px;color:#a33a00;font-weight:600}
 </style>
 </head>
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-25f）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-27a）</small></p>
 </div></header>
 
 <main>
+<section id="cloudBox" hidden>
+  <h2>雲端儲存</h2>
+  <p class="hint" id="cloudIntro">登入後，作文照片和批改結果會自動存到你自己的 Google 雲端硬碟（「作文批改小幫手」資料夾），換電腦或手機登入同一個帳號就看得到。這台裝置現有的學生也會一起存上去。這個網頁只看得到自己建立的檔案，看不到你雲端硬碟裡的其他東西。AI 金鑰不會上傳，換裝置時要再填一次。</p>
+  <p id="cloudState" class="hint" role="status"></p>
+  <div class="row"><button id="cloudIn">用 Google 帳號登入</button><button class="ghost small" id="cloudSwitch" hidden>改用這個帳號</button><button class="ghost small" id="cloudNow" hidden>立刻同步</button><button class="ghost small" id="cloudOut" hidden>登出</button></div>
+</section>
 <section id="setup">
   <details id="setDet">
     <summary>設定（AI 老師、金鑰、評語語氣）</summary>
@@ -178,7 +185,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
     <button class="ghost" id="stopQ" hidden>停止連續批改</button>
     <button class="ghost" id="printBtn">列印評語剪貼單</button>
   </div>
-  <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料只存在這台裝置的瀏覽器。</p>
+  <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料會存在這台裝置的瀏覽器；登入 Google 後，也會自動存到你的雲端硬碟。</p>
   <div id="qBox" class="hint" style="margin:6px 0" hidden></div>
   <div class="row"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button><button class="ghost small" id="exportBk">匯出備份</button><label class="btn ghost small" for="importBk" style="margin:0">匯入備份</label><input id="importBk" type="file" accept=".json,application/json" hidden></div>
 </section>
@@ -323,8 +330,9 @@ async function withStore(fn) {
   }
   toast('這台裝置無法儲存資料（可能是私密瀏覽模式），重新整理後資料會消失，但仍可以批改。', 'warn');
 }
-const save = s => withStore(st => st.put(strip(s)));
-const del = id => withStore(st => st.delete(id));
+const putLocal = s => withStore(st => st.put(strip(s)));
+const save = s => { const p = putLocal(s); cloudChanged(); return p; };
+const del = id => { const p = withStore(st => st.delete(id)); cloudDeleted(id); return p; };
 const strip = s => ({ ...s, pages: s.pages.map(p => ({ src: p.src, rot: p.rot, img: p.img, w: p.w, h: p.h })), status: s.status === 'run' ? 'new' : s.status });
 const loadAll = () => new Promise(res => {
   if (!db) return res([]);
@@ -1130,7 +1138,7 @@ $('list').addEventListener('click', e => { const h = e.target.closest('[data-act
 $('clearAll').addEventListener('click', () => {
   const b = $('clearAll');
   if (b.dataset.armed) { students.forEach(s => del(s.id)); students = []; render(); b.textContent = '清空全部學生'; delete b.dataset.armed; }
-  else { b.dataset.armed = 1; b.textContent = '再按一次確認清空'; setTimeout(() => { b.textContent = '清空全部學生'; delete b.dataset.armed; }, 4000); }
+  else { b.dataset.armed = 1; b.textContent = CLOUD_CLIENT_ID && cloudAcct() ? '再按一次：雲端的也會一起刪除' : '再按一次確認清空'; setTimeout(() => { b.textContent = '清空全部學生'; delete b.dataset.armed; }, 4000); }
 });
 
 /* ---------- 放大檢視照片 ---------- */
@@ -1214,7 +1222,7 @@ window.addEventListener('beforeprint', buildPrint);
 
 /* ---------- 備份 ---------- */
 $('exportBk').addEventListener('click', () => {
-  const data = JSON.stringify({ app: 'essay-helper', at: new Date().toISOString(), students: students.map(strip) });
+  const data = JSON.stringify({ app: 'essay-helper', at: new Date().toISOString(), students: students.map(s => { const o = strip(s); delete o.cloudSig; return o; }) });
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
   a.download = `作文批改備份_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   toast(`已匯出 ${students.length} 位學生的備份檔（含照片與批改結果）。`, 'ok');
@@ -1223,15 +1231,287 @@ $('importBk').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const j = JSON.parse(await f.text()); const list = (Array.isArray(j) ? j : j.students || []).map(fixStudent).filter(Boolean);
-    let n = 0; for (const st of list) { if (!st.id) st.id = newId(); const i = students.findIndex(x => x.id === st.id); if (i >= 0) students[i] = st; else students.push(st); save(st); n++; }
+    let n = 0; for (const st of list) { if (!st.id) st.id = newId(); delete st.cloudSig; const i = students.findIndex(x => x.id === st.id); if (i >= 0) students[i] = st; else students.push(st); save(st); n++; }
     render(); toast(`已匯入 ${n} 位學生。`, 'ok');
   } catch (err) { toast('這個檔案不是正確的備份檔：' + err.message, 'err'); }
 });
+
+/* ---------- 雲端同步（老師自己的 Google 雲端硬碟） ---------- */
+// 用戶端 ID 本來就是公開的，不是密碼。留空時，雲端功能會整個隱藏。
+const CLOUD_CLIENT_ID = '';
+// drive.file：只能看到這個網頁自己建立的檔案，看不到雲端硬碟裡的其他東西
+const CLOUD_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const CLOUD_DIR = '作文批改小幫手';
+const cloud = { token: null, exp: 0, busy: false, again: false, msg: '', err: '', last: 0, timer: 0, other: null, cache: new Map(), mine: new Map() };
+const cloudAcct = () => { try { return JSON.parse(LS('eh_cloudAcct')); } catch { return null; } };
+const cloudDels = () => { try { return JSON.parse(LS('eh_cloudDel')) || []; } catch { return []; } };
+const setDels = a => LS('eh_cloudDel', a.length ? JSON.stringify(a) : null);
+const tokenOK = () => cloud.token && Date.now() < cloud.exp;
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+function cloudChanged(ms = 4000) {
+  if (!CLOUD_CLIENT_ID || !cloudAcct()) return;
+  if (cloud.busy) { cloud.again = true; return; }
+  clearTimeout(cloud.timer); cloud.timer = setTimeout(cloudSync, ms); cloudUI();
+}
+function cloudDeleted(id) { if (CLOUD_CLIENT_ID && cloudAcct()) { setDels([...new Set([...cloudDels(), id])]); cloudChanged(); } }
+
+function cloudUI() {
+  if (!CLOUD_CLIENT_ID) return;
+  const a = cloudAcct(), on = !!a, ok = tokenOK();
+  $('cloudBox').hidden = false;
+  $('cloudIn').hidden = on && ok; $('cloudIn').textContent = on ? '按這裡繼續存到雲端' : '用 Google 帳號登入';
+  $('cloudNow').hidden = !(on && ok); $('cloudNow').disabled = cloud.busy;
+  $('cloudOut').hidden = !on;
+  $('cloudSwitch').hidden = !cloud.other;
+  $('cloudIntro').hidden = on;
+  let t;
+  if (cloud.other) t = `你剛才登入的是 ${cloud.other.email}，但這台裝置原本是存到 ${a?.email}。為了不把學生資料存錯地方，先暫停。要換帳號請按「改用這個帳號」，不要的話請重新登入原本的帳號。`;
+  else if (!on) t = '還沒登入，資料目前只存在這台裝置。';
+  else if (!ok) t = `雲端同步暫停中（${a.email}）。Google 為了安全，大約每一小時要再確認一次，按一下藍色按鈕就會繼續。資料都還在這台裝置裡，不會不見。`;
+  else if (cloud.busy) t = cloud.msg || '正在跟雲端核對…';
+  else if (cloud.err) t = '還沒全部存到雲端：' + cloud.err;
+  else if (cloud.msg) t = cloud.msg;
+  else t = `✓ 全部都已存到 ${a.email} 的雲端硬碟` + (cloud.last ? `（${new Date(cloud.last).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })}）` : '');
+  $('cloudState').textContent = t;
+  $('cloudState').className = cloud.other || (on && !ok) || (ok && !cloud.busy && cloud.err) ? 'warnTxt' : 'hint';
+}
+const cloudMsg = m => { cloud.msg = m; cloudUI(); };
+
+/* 登入：用 Google 官方的登入視窗，權杖約一小時有效，只留在這個分頁 */
+let gisClient = null;
+function setToken(tok, sec) {
+  cloud.token = tok; cloud.exp = tok ? Date.now() + (sec - 60) * 1000 : 0;
+  try { tok ? sessionStorage.setItem('eh_tok', JSON.stringify({ t: tok, e: cloud.exp })) : sessionStorage.removeItem('eh_tok'); } catch {}
+}
+function cloudLogin() {
+  if (!window.google?.accounts?.oauth2) return toast('Google 登入還沒載入好，請確認網路後過幾秒再按一次。', 'warn');
+  gisClient ||= google.accounts.oauth2.initTokenClient({
+    client_id: CLOUD_CLIENT_ID, scope: CLOUD_SCOPE, callback: cloudToken,
+    error_callback: e => toast(e?.type === 'popup_failed_to_open' ? '登入視窗被瀏覽器擋住了。請允許這個網頁開啟彈出式視窗，再按一次。' : '登入視窗關掉了，還沒有登入。', 'warn')
+  });
+  const a = cloudAcct();
+  gisClient.requestAccessToken(a && !cloud.other ? { prompt: '', login_hint: a.email } : { prompt: 'select_account' });
+}
+async function cloudToken(r) {
+  if (r.error) return toast('沒有登入成功：' + (r.error_description || r.error), 'err');
+  if (!String(r.scope || '').split(' ').includes(CLOUD_SCOPE)) return toast('登入時沒有允許存取 Google 雲端硬碟，所以還不能存到雲端。請再登入一次並勾選允許。', 'warn');
+  setToken(r.access_token, +r.expires_in || 3600); cloud.other = null; cloud.err = '';
+  try {
+    const u = (await (await gapi('drive/v3/about?fields=user(emailAddress,permissionId)')).json()).user;
+    const me = { id: u.permissionId, email: u.emailAddress }, a = cloudAcct();
+    if (a && a.id !== me.id) { cloud.other = { ...me, token: cloud.token, exp: cloud.exp }; setToken(null); cloudUI(); return; }
+    LS('eh_cloudAcct', JSON.stringify(me)); cloudUI(); cloudSync();
+  } catch (e) { cloud.err = cloudWhy(e); toast('已登入，但連不上雲端硬碟：' + cloud.err, 'err'); cloudUI(); }
+}
+function cloudForget() { LS('eh_cloudAcct', null); setDels([]); cloud.cache.clear(); cloud.mine.clear(); students.forEach(s => { if (s.cloudSig) { delete s.cloudSig; putLocal(s); } }); }
+
+/* 呼叫 Google 雲端硬碟；太忙或斷線時稍等再試 */
+async function gapi(path, opt = {}) {
+  for (let i = 0; ; i++) {
+    if (!cloud.token) throw Object.assign(new Error('需要重新登入'), { auth: true });
+    let r = null, reason = '';
+    try { r = await fetch('https://www.googleapis.com/' + path, { ...opt, headers: { ...opt.headers, Authorization: 'Bearer ' + cloud.token }, signal: AbortSignal.timeout(180000) }); }
+    catch (e) { if (i >= 2) throw Object.assign(new Error('網路連不上'), { net: true }); }
+    if (r?.ok) return r;
+    if (r?.status === 401) { setToken(null); throw Object.assign(new Error('需要重新登入'), { auth: true }); }
+    if (r) { const j = await r.json().catch(() => null); reason = j?.error?.errors?.[0]?.reason || ''; }
+    const retry = !r || r.status === 429 || r.status >= 500 || /rateLimit/i.test(reason);
+    if (!retry || i >= 4) throw Object.assign(new Error(`Google 雲端硬碟回應 ${r?.status}${reason ? '（' + reason + '）' : ''}`), { status: r?.status, reason });
+    await wait(1000 * 2 ** i);
+  }
+}
+const cloudWhy = e => e.reason === 'storageQuotaExceeded' ? '你的 Google 雲端硬碟滿了，請先清出空間。' : e.reason === 'accessNotConfigured' ? 'Google 專案還沒開啟 Drive API。' : e.net ? '網路連不上，連上後會自動再試。' : e.message;
+const F_FIELDS = 'id,name,trashed,createdTime,version,appProperties';
+// 剛寫進去的檔案，Google 的清單可能要過一下才會更新，所以先記住自己寫的版本
+const wrote = f => { cloud.mine.set(f.id, f); return f; };
+async function putFile(id, meta, blob) {
+  const b = 'eh' + newId();
+  const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: ${blob.type}\r\n\r\n`, blob, `\r\n--${b}--`]);
+  return (await gapi(`upload/drive/v3/files${id ? '/' + id : ''}?uploadType=multipart&fields=${F_FIELDS}`, { method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + b }, body })).json().then(wrote);
+}
+const patchMeta = async (id, meta) => (await gapi(`drive/v3/files/${id}?fields=${F_FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json().then(wrote);
+
+/* 內容指紋：用來判斷這台和雲端哪一邊改過 */
+const sha = async str => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str)))].map(b => b.toString(16).padStart(2, '0')).join('');
+const stable = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(n => [n, x[n]])) : x);
+const hashes = new WeakMap();
+async function imgHash(p, k) {
+  if (!p[k]) return null;
+  let m = hashes.get(p); if (!m) hashes.set(p, m = {});
+  const d = p[k]; if (m[k]?.d !== d) m[k] = { d, h: (await sha(d)).slice(0, 40) };
+  return m[k].h;
+}
+const mimeOf = d => /^data:([^;,]+)/.exec(d)?.[1] || 'image/jpeg';
+async function record(s) {
+  const ps = [...s.pages], imgs = [], pages = [];
+  for (const p of ps) {
+    const o = {};
+    for (const k of ['src', 'img']) { const d = p[k]; if (!d) continue; const h = await imgHash(p, k); o[k] = h; o[k + 'T'] = mimeOf(d); imgs.push({ h, d, k, n: pages.length + 1 }); }
+    pages.push(o);
+  }
+  ps.forEach((p, i) => Object.assign(pages[i], { rot: p.rot, w: p.w, h: p.h }));
+  const json = stable({ v: 1, id: s.id, created: s.created, status: s.status, error: s.error || '', result: s.result, pages });
+  return { json, imgs, sig: await sha(json) };
+}
+
+/* 雲端現在有哪些檔案 */
+async function cloudList() {
+  const R = { dir: null, stu: new Map(), dup: [], del: new Set(), imgs: new Map() }, all = [];
+  let pt = '';
+  do {
+    const j = await (await gapi(`drive/v3/files?pageSize=1000&spaces=drive&fields=nextPageToken,files(${F_FIELDS})${pt ? '&pageToken=' + encodeURIComponent(pt) : ''}`)).json();
+    all.push(...(j.files || [])); pt = j.nextPageToken;
+  } while (pt);
+  all.forEach((f, i) => { const m = cloud.mine.get(f.id); if (m && +m.version > +f.version) all[i] = m; });
+  const seen = new Set(all.map(f => f.id)); cloud.mine.forEach(m => { if (!seen.has(m.id)) all.push(m); });
+  all.sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)) || a.id.localeCompare(b.id));
+  for (const f of all) {
+    const p = f.appProperties || {};
+    if (p.eh === 'dir' && !f.trashed) R.dir ||= f.id;
+    if (p.eh === 'stu') { if (!f.trashed) { if (!R.stu.has(p.sid)) R.stu.set(p.sid, f); else R.dup.push(f); } else if (p.del === '1') R.del.add(p.sid); }
+    if (p.eh === 'img') { const k = p.sid + '/' + p.h, old = R.imgs.get(k); if (!old || (old.trashed && !f.trashed)) R.imgs.set(k, f); }
+  }
+  R.stu.forEach((f, sid) => R.del.delete(sid));
+  return R;
+}
+async function cloudPush(s, r, R) {
+  const who = (s.result?.name || '未命名').replace(/[\\/:*?"<>|\n]/g, '_'), sid = s.id;
+  if (!R.dir) R.dir = wrote(await (await gapi(`drive/v3/files?fields=${F_FIELDS}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: CLOUD_DIR, mimeType: 'application/vnd.google-apps.folder', appProperties: { eh: 'dir' } }) })).json()).id;
+  for (const m of r.imgs) {
+    const k = sid + '/' + m.h, have = R.imgs.get(k); if (have && !have.trashed) continue;
+    const blob = await (await fetch(m.d)).blob();
+    R.imgs.set(k, await putFile(null, { name: `${who}_第${m.n}頁_${m.k === 'src' ? '原始照片' : '批改用照片'}.jpg`, parents: [R.dir], appProperties: { eh: 'img', sid, h: m.h } }, blob));
+  }
+  const old = R.stu.get(sid);
+  if (old) { // 上傳照片期間，別台裝置可能剛好也改了：先確認雲端沒變
+    const now = await (await gapi(`drive/v3/files/${old.id}?fields=${F_FIELDS}`)).json();
+    if (now.trashed || now.appProperties?.sig !== old.appProperties.sig) { cloud.again = true; return false; }
+  }
+  const meta = { name: `${who}_批改結果.json`, appProperties: { eh: 'stu', sid, sig: r.sig } };
+  R.stu.set(sid, await putFile(old?.id, old ? meta : { ...meta, parents: [R.dir] }, new Blob([r.json], { type: 'application/json' })));
+  s.cloudSig = r.sig; if (students.includes(s)) putLocal(s);
+  // 重新批改或轉正後，舊的批改用照片就不需要了
+  const keep = new Set(r.imgs.map(m => sid + '/' + m.h));
+  for (const [k, f] of R.imgs) if (k.startsWith(sid + '/') && !keep.has(k) && !f.trashed) R.imgs.set(k, await patchMeta(f.id, { trashed: true }));
+  return true;
+}
+const blobURL = async (blob, type) => fileToDataURL(new Blob([blob], { type }));
+async function cloudFetch(sid, R) {
+  const f = R.stu.get(sid), ck = sid + '/' + f.appProperties.sig;
+  if (cloud.cache.has(ck)) return cloud.cache.get(ck);
+  const json = await (await gapi(`drive/v3/files/${f.id}?alt=media`)).text(), o = JSON.parse(json), pages = [];
+  for (const p of o.pages) {
+    const q = { rot: p.rot, w: p.w, h: p.h };
+    for (const k of ['src', 'img']) {
+      if (!p[k]) continue;
+      const im = R.imgs.get(sid + '/' + p[k]); if (!im) throw new Error(`雲端少了「${o.result?.name || '某位學生'}」的照片`);
+      const d = await blobURL(await (await gapi(`drive/v3/files/${im.id}?alt=media`)).blob(), p[k + 'T']);
+      if ((await sha(d)).slice(0, 40) !== p[k]) throw new Error('照片下載不完整');
+      q[k] = d;
+    }
+    pages.push(q);
+  }
+  const st = fixStudent({ id: sid, created: o.created, status: o.status, error: o.error, result: o.result, pages, collapsed: o.status === 'done', cloudSig: await sha(json) });
+  cloud.cache.set(ck, st); return st;
+}
+// 老師正在操作（打字、批改、看大圖）時先不要換掉畫面上的資料
+let lastTouch = 0;
+for (const ev of ['pointerdown', 'keydown', 'input']) addEventListener(ev, () => { lastTouch = Date.now(); }, true);
+function calm() {
+  const idle = Date.now() - lastTouch, el = document.activeElement;
+  if (Q.on || vw || students.some(s => s.busy || s.status === 'run') || idle < 1500) return false;
+  return !(el && $('list').contains(el) && /^(TEXTAREA|SELECT|INPUT)$/.test(el.tagName) && idle < 30000);
+}
+const sameNow = async (s, sig) => (await record(s)).sig === sig;
+
+async function cloudSync() {
+  clearTimeout(cloud.timer);
+  if (!cloudAcct() || !tokenOK()) return cloudUI();
+  if (cloud.busy) { cloud.again = true; return; }
+  cloud.busy = true; cloud.again = false; cloud.err = ''; cloudMsg('正在跟雲端核對…');
+  let later = 0; const bad = [];
+  try {
+    const R = await cloudList();
+    // 1. 在這台刪掉的，雲端也丟進垃圾桶（Google 會保留 30 天）
+    for (const id of cloudDels()) {
+      if (students.some(s => s.id === id)) { setDels(cloudDels().filter(x => x !== id)); continue; } // 又從備份匯回來了
+      for (const f of [R.stu.get(id), ...R.dup.filter(x => x.appProperties.sid === id)]) if (f) await patchMeta(f.id, { trashed: true, appProperties: { del: '1' } });
+      R.stu.delete(id);
+      for (const [k, m] of R.imgs) if (k.startsWith(id + '/') && !m.trashed) R.imgs.set(k, await patchMeta(m.id, { trashed: true }));
+      setDels(cloudDels().filter(x => x !== id));
+    }
+    // 2. 逐位比對。雲端「沒有」某位學生時一律上傳，絕不會因此刪掉這台的資料
+    const pull = [], list = [...students];
+    let i = 0;
+    for (const s of list) {
+      i++;
+      if (!students.includes(s)) continue;
+      if (s.status === 'run' || s.busy) { later++; continue; }
+      const r = await record(s), L = r.sig, B = s.cloudSig, f = R.stu.get(s.id), C = f?.appProperties.sig;
+      if (s.status === 'run' || s.busy) { later++; continue; }
+      try {
+        if (f && C === L) { if (B !== L) { s.cloudSig = L; putLocal(s); } }
+        else if (!f && R.del.has(s.id) && B === L) pull.push({ s, L, gone: true }); // 別台裝置刪掉的，而且這台沒再改過
+        else if (!f || B === C) { cloudMsg(`正在存到雲端：第 ${i}／${list.length} 位…（請先不要關掉網頁）`); await cloudPush(s, r, R); }
+        else pull.push({ s, L, id: s.id, both: B !== L });
+      } catch (e) { if (e.auth || e.net || e.reason === 'storageQuotaExceeded') throw e; bad.push(e); }
+    }
+    for (const id of R.stu.keys()) if (!students.some(s => s.id === id) && !cloudDels().includes(id)) pull.push({ id });
+    // 3. 把雲端比較新的拿下來
+    let n = 0, copies = 0, dirty = false;
+    const show = () => { if (dirty) { students.sort((a, b) => a.created - b.created); render(); dirty = false; } };
+    for (const p of pull) {
+      n++;
+      if (!calm()) { later++; continue; }
+      cloudMsg(`正在從雲端拿資料：第 ${n}／${pull.length} 位…`);
+      try {
+        const st = p.gone ? null : await cloudFetch(p.id, R);
+        const same = p.s ? await sameNow(p.s, p.L) : true;
+        const at = p.s ? students.indexOf(p.s) : -1;
+        if (!same || !calm() || (p.s && at < 0) || (!p.s && (students.some(s => s.id === p.id) || cloudDels().includes(p.id)))) { later++; continue; }
+        if (p.s && st?.cloudSig === p.L) { p.s.cloudSig = p.L; putLocal(p.s); continue; } // 內容其實一樣，只是清單還沒更新
+        if (p.s && st && st.cloudSig === p.s.cloudSig) { later++; continue; } // 只有這台改過，下一輪再上傳
+        if (p.gone) { students.splice(at, 1); withStore(t => t.delete(p.s.id)); }
+        else {
+          if (p.both) { // 兩邊都改過：兩份都留著，讓老師自己選
+            const copy = { ...p.s, id: newId() }; delete copy.cloudSig;
+            if (copy.result) copy.result = { ...copy.result, name: `${copy.result.name || '學生'}（這台裝置的版本）` };
+            students.push(copy); putLocal(copy); copies++; cloud.again = true;
+          }
+          if (p.s) { st.collapsed = p.s.collapsed; students[at] = st; } else students.push(st);
+          putLocal(st); cloud.cache.clear();
+        }
+        // 每一筆都立刻更新畫面，避免按鈕對到別的學生
+        dirty = true; show();
+      } catch (e) { if (e.auth || e.net) throw e; bad.push(e); }
+    }
+    if (copies) toast(`有 ${copies} 位學生在兩台裝置上都改過，兩份都保留了，名字後面有「這台裝置的版本」。請看過後刪掉不要的那份。`, 'warn', 0);
+    if (bad.length) cloud.err = `${bad.length} 位沒成功（${cloudWhy(bad[0])}），稍後會再試。`;
+    else if (!later) cloud.last = Date.now();
+  } catch (e) { cloud.err = e.auth ? '' : cloudWhy(e); console.warn('cloud', e); }
+  cloud.busy = false;
+  cloudMsg(later && !cloud.err ? '其他的都存好了，正在批改或編輯的那幾位等一下會自動更新。' : '');
+  if (tokenOK()) { if (cloud.again) cloudChanged(1500); else if (later) cloudChanged(5000); else if (cloud.err) cloudChanged(60000); }
+}
+
+if (CLOUD_CLIENT_ID) {
+  try { const t = JSON.parse(sessionStorage.getItem('eh_tok')); if (t && t.e > Date.now()) { cloud.token = t.t; cloud.exp = t.e; } } catch {}
+  const g = document.createElement('script'); g.src = 'https://accounts.google.com/gsi/client'; g.async = true; document.head.append(g);
+  $('cloudIn').addEventListener('click', cloudLogin);
+  $('cloudNow').addEventListener('click', () => cloudSync());
+  $('cloudOut').addEventListener('click', () => { cloudForget(); setToken(null); cloud.other = null; cloud.err = cloud.msg = ''; cloudUI(); toast('已登出。雲端的資料還在，這台裝置裡的資料也還在；如果是共用的電腦，請另外按「清空全部學生」。', 'info', 9000); });
+  $('cloudSwitch').addEventListener('click', () => { const o = cloud.other; if (!o) return; cloudForget(); LS('eh_cloudAcct', JSON.stringify({ id: o.id, email: o.email })); setToken(o.token, (o.exp - Date.now()) / 1000 + 60); cloud.other = null; cloudUI(); cloudSync(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') cloudChanged(500); });
+  addEventListener('online', () => cloudChanged(500));
+  setInterval(() => { cloudUI(); if (document.visibilityState === 'visible' && !cloud.busy) cloudChanged(0); }, 120000);
+}
 
 /* ---------- 啟動 ---------- */
 await dbReady;
 students = await loadAll();
 render();
+cloudUI(); cloudSync();
 window.__eh = { students, render, setStudents: a => { students = a; render(); }, buildPrint, trayAdd: a => { a.forEach((src, i) => tray.push({ src, rot: 0, cont: i % 2 === 1 })); renderTray(); } };
 }
 </script>
