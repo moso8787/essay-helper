@@ -100,7 +100,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 <body>
 <header><div>
   <h1>作文批改小幫手</h1>
-  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-27a）</small></p>
+  <p>拍下作文稿紙，自動圈出錯字、標點，畫出佳句，寫好分級評語，再印成直書剪貼單。<small style="opacity:.7">（版本 2026-12-27b）</small></p>
 </div></header>
 
 <main>
@@ -187,7 +187,8 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
   </div>
   <p class="hint">可以先把整班的作文照片拍好，再一次匯入（電腦上也可以直接把照片拖進這個頁面）。匯入後排好哪幾張是同一位學生，再加入批改清單。點縮圖可以放大檢查照片。一位學生的所有頁面放在同一張卡片裡。照片歪了可以先按「↻」轉正，再批改。資料會存在這台裝置的瀏覽器；登入 Google 後，也會自動存到你的雲端硬碟。</p>
   <div id="qBox" class="hint" style="margin:6px 0" hidden></div>
-  <div class="row"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button><button class="ghost small" id="exportBk">匯出備份</button><label class="btn ghost small" for="importBk" style="margin:0">匯入備份</label><input id="importBk" type="file" accept=".json,application/json" hidden></div>
+  <div class="row"><label for="sortBy" style="margin:0">學生排序</label><select id="sortBy" style="width:auto"><option value="seat" selected>改完後依班級座號</option><option value="added">依加入順序</option></select></div>
+  <div class="row" style="margin-top:8px"><button class="ghost small" id="foldAll">全部收合</button><button class="ghost small" id="unfoldAll">全部展開</button><button class="ghost small" id="foldDone">只收合已批改的</button><button class="ghost small" id="clearAll">清空全部學生</button><button class="ghost small" id="exportBk">匯出備份</button><label class="btn ghost small" for="importBk" style="margin:0">匯入備份</label><input id="importBk" type="file" accept=".json,application/json" hidden></div>
 </section>
 
 <section id="printPanel" hidden>
@@ -274,7 +275,7 @@ const PROV = {
 const provOpts = Object.entries(PROV).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
 $('vProv').innerHTML = provOpts; $('cProv').innerHTML = provOpts;
 $('vProv').value = 'gemini'; $('cProv').value = 'deepseek';
-const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'autoNext', 'gThink', 'g3Model', 'markColor', 'markSize'];
+const settingIds = ['vProv', 'cProv', 'vModel', 'cModel', 'grade', 'tone', 'len', 'topic', 'extra', 'slipH', 'slipF', 'slipW', 'slipGap', 'paper', 'orient', 'tmo', 'autoSw', 'proof', 'markIdiom', 'autoNext', 'gThink', 'g3Model', 'markColor', 'markSize', 'sortBy'];
 if (!LS('eh_tmoV3')) { LS('eh_tmo', '120'); LS('eh_tmoV3', '1'); LS('eh_tmoV2', '1'); }
 if (!LS('eh_tmoV2')) { if (['60', '90', '120'].includes(LS('eh_tmo'))) LS('eh_tmo', '300'); LS('eh_tmoV2', '1'); }
 for (const id of settingIds) { const v = LS('eh_' + id); if (v != null) $(id).value = v; $(id).addEventListener('change', () => LS('eh_' + id, $(id).value)); }
@@ -922,6 +923,7 @@ async function runQueue(fromId) {
   Q.on = false; Q.cur = null; LS('eh_queueOn', null);
   document.removeEventListener('visibilitychange', onVis); try { await wake?.release(); } catch {}
   $('runAll').disabled = false; $('runAll').textContent = '全部批改'; $('stopQ').hidden = true;
+  render();
   const ok = order.filter(x => x.status === 'done').length, bad = order.filter(x => students.includes(x) && x.status !== 'done');
   const when = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
   qBox(`<b>連續批改${Q.stop ? '已停止' : '結束'}（${when}）：</b>成功 ${ok} 位${bad.length ? `，沒批成功 ${bad.length} 位：` + bad.map(x => `<br>・${esc(x.result?.name || x.name || '學生')}：${esc(x.error || '尚未批改')}`).join('') : '。'}`);
@@ -1041,8 +1043,30 @@ function fixStudent(st) {
   if (st.status === 'done' && !st.result) st.status = 'new';
   return st;
 }
+// 班級座號：讀得懂「6年3班11號」「六年三班 11 號」「11號」「11」
+const zhNum = t => { if (/^\d+$/.test(t)) return +t; const D = '零一二三四五六七八九', [a, b] = t.split('十'); return b === undefined ? D.indexOf(t) : (a ? D.indexOf(a) : 1) * 10 + (b ? D.indexOf(b) : 0); };
+function seatOf(s) {
+  const t = String(s.result?.class_info || '').normalize('NFKC').replace(/\s+/g, ''), N = '(\\d+|[一二三四五六七八九十]+)';
+  const get = u => { const m = new RegExp(N + u).exec(t); return m ? zhNum(m[1]) : null; };
+  return { g: get('年'), c: get('班'), n: get('[號号]') ?? (/^\d+$/.test(t) ? +t : null) };
+}
+function sortStudents() {
+  // 批改中或正在看大圖時先不要換位置，等批完再排
+  if (Q.on || vw || students.some(s => s.status === 'run')) return;
+  const by = (a, b) => (a.created || 0) - (b.created || 0);
+  if ($('sortBy').value !== 'seat') { students.sort(by); return; }
+  const k = new Map(students.map(s => [s, seatOf(s)])), cnt = {};
+  // 有些只讀到「10號」，沒有寫班級的就當成人數最多的那一班
+  k.forEach(v => { if (v.c != null) { const x = (v.g ?? '') + '/' + v.c; cnt[x] = (cnt[x] || 0) + 1; } });
+  const [mg, mc] = (Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]?.[0] || '0/0').split('/').map(Number);
+  students.sort((a, b) => { const x = k.get(a), y = k.get(b);
+    if ((x.n == null) !== (y.n == null)) return x.n == null ? 1 : -1; // 還沒改、沒有座號的排最後
+    if (x.n == null) return by(a, b);
+    return (x.g ?? mg) - (y.g ?? mg) || (x.c ?? mc) - (y.c ?? mc) || x.n - y.n || by(a, b); });
+}
 function render() {
   students = students.map(fixStudent).filter(Boolean);
+  sortStudents();
   if (!$('printPanel').hidden) renderPrintPanel();
   const L = $('list');
   if (!students.length) { L.innerHTML = '<section><p class="hint">還沒有學生。按「拍照新增一位學生」，或「從相簿或檔案匯入照片」一次匯入整班的作文。</p></section>'; return; }
@@ -1077,6 +1101,8 @@ function render() {
       <td><button class="ghost small" data-act="tog" data-s="${si}" data-e="${ei}">${e.on ? '移除' : '恢復'}</button></td></tr>`).join('')}</table></details>
       <details open><summary>成語</summary>${(r.idioms || []).map(d => `<div class="good">「${esc(d.text)}」${d.ok === false ? '<b style="color:#8b3fd1">（用法或字有誤）</b>' : ''}${d.exact ? '' : '<span class="hint">（照片上找不到位置，未標示）</span>'}<br><span class="hint">${esc(d.meaning || '')}</span></div>`).join('') || '<p class="hint">無</p>'}</details>
       <details open><summary>佳句</summary>${r.good_sentences.map(g => `<div class="good">「${esc(g.text)}」<br><span class="hint">${esc(g.why)}</span></div>`).join('') || '<p class="hint">無</p>'}</details>
+      <div class="grid" style="margin-top:10px"><div><label for="nm-${si}">姓名（可修改）</label><input id="nm-${si}" type="text" data-nm="${si}" value="${esc(r.name)}"></div>
+        <div><label for="ci-${si}">班級座號（可修改，排序用）</label><input id="ci-${si}" type="text" data-ci="${si}" value="${esc(r.class_info)}" placeholder="例如：6年3班11號"></div></div>
       <div class="grid" style="margin-top:10px"><div><label for="lv-${si}">等第（AI 建議：<span class="stars">${stars(r.level)}</span>）</label>
         <select id="lv-${si}" data-lv="${si}">${[1, 2, 3].map(n => `<option value="${n}" ${n === r.teacherLevel ? 'selected' : ''}>${stars(n)} ${['', '待加強', '良好', '優秀'][n]}</option>`).join('')}</select>
         <p class="hint">${esc(r.level_reason)}</p></div>
@@ -1125,12 +1151,14 @@ $('list').addEventListener('click', async e => {
 $('list').addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.add) { const s = students[+t.dataset.add]; for (const f of t.files) s.pages.push({ src: await shrinkFile(f), rot: 0 }); s.result = null; s.status = 'new'; save(s); render(); }
+  if (t.dataset.nm || t.dataset.ci) { const s = students[+(t.dataset.nm ?? t.dataset.ci)]; s.result[t.dataset.nm ? 'name' : 'class_info'] = t.value.trim(); save(s); setTimeout(render, 250); } // 等一下再重排，免得同時按下的按鈕跑掉
   if (t.dataset.lv) { const s = students[+t.dataset.lv]; s.result.teacherLevel = +t.value; save(s); }
 });
 $('list').addEventListener('input', e => {
   const t = e.target; if (t.dataset.cm) { const s = students[+t.dataset.cm]; s.result.comment = t.value; save(s); }
 });
 const foldSet = (fn) => { students.forEach(s => { const v = fn(s); if (v !== undefined && s.status !== 'run') { s.collapsed = v; save(s); } }); render(); };
+$('sortBy').addEventListener('change', render);
 $('foldAll').addEventListener('click', () => foldSet(() => true));
 $('unfoldAll').addEventListener('click', () => foldSet(() => false));
 $('foldDone').addEventListener('click', () => foldSet(s => s.status === 'done' ? true : false));
